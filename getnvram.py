@@ -587,7 +587,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Export the instrument's calibration data and other NVRAM contents.")
     parser.add_argument("gpib_address", type=str, help="GPIB address of the instrument. Default: 1", nargs="?", default="1")
     parser.add_argument("calibration_passcode", type=int, help="numeric calibration passcode. Default: 0", nargs="?", default=0)
-    parser.add_argument("-g", "--gateway-address", type=str, help=f"IP address of the VXI-11.3 GPIB gateway. Default: {GATEWAY_ADDRESS}", default=GATEWAY_ADDRESS)
+    parser.add_argument("-g", "--gateway-address", type=str, help=f"IP address of the VXI-11.2 GPIB gateway. Default: {GATEWAY_ADDRESS}", default=GATEWAY_ADDRESS)
     parser.add_argument("--bin", action="store_true", help="output the NVRAM data in binary format. Default: False")
     args = parser.parse_args()
 
