@@ -32,7 +32,7 @@ These firmwares are also used on other PSUs from the same era:
   * HP6633B
   * HP6634B
 
-Not all support the same options, wattage or sink capabilities. It is possible to transform a 66332B into a 66332A, see [here](https://nicolas.tv/blog/6632b-to-66332a-mod).
+Not all support the same options, wattage or sink capabilities. It is possible to transform a 6632B into a 66332A, see [here](https://nicolas.tv/blog/6632b-to-66332a-mod).
 
 
 ## NVRAM dump
