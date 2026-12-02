@@ -27,7 +27,7 @@ These firmwares are also used on other PSUs from the same era:
   * HP6612C
   * HP6613C
   * HP6614C
-  * HP6631
+  * HP6631B
   * HP6632B
   * HP6633B
   * HP6634B
