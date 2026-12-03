@@ -7,7 +7,7 @@ The HP/Agilent/Keysight 663xB and 66332A power supplies are quite popular becaus
 This repository is about the reverse engineering and enhancing of the firmware.
 
 There are 2 main firmwares:
-* for the "System DC Power Supply" versions, like the 6631B, 6632B, 6633B, 6634B: latest official firmware is [A.01.04](FW/663xB_A.01.04.BIN)
+* for the "System DC Power Supply" versions, like the 6631B, 6632B, 6633B, 6634B: latest official firmware is [A.01.04](FW/663xB-A.01.04.BIN)
 * for the "Dynamic Measurement DC Source" versions, like the 66332A: latest official firmware is [A.01.03](FW/66332A-A.01.03.BIN)
 
 These firmwares are also used on other PSUs from the same era:
