@@ -7,8 +7,8 @@ The HP/Agilent/Keysight 663xB and 66332A power supplies are quite popular becaus
 This repository is about the reverse engineering and enhancing of the firmware.
 
 There are 2 main firmwares:
-* for the "System DC Power Supply" versions, like the 6631B, 6632B, 6633B, 6634B: latest official firmware is [A.01.04](FW/663xB-A.01.04.BIN)
-* for the "Dynamic Measurement DC Source" versions, like the 66332A: latest official firmware is [A.01.03](FW/66332A-A.01.03.BIN)
+* for the "System DC Power Supply" versions, like the 6631B, 6632B, 6633B, 6634B: latest official firmware is [A.01.04](663xB/663xB-A.01.04.BIN)
+* for the "Dynamic Measurement DC Source" versions, like the 66332A: latest official firmware is [A.01.03](66332A/66332A-A.01.03.BIN)
 
 These firmwares are also used on other PSUs from the same era:
 
@@ -58,11 +58,116 @@ options:
 
 Example outputs are given in the `nvram_*.bin` and `nvram_*.md` files.
 
-## Extended ROM
+## Extended ROM, Rebuilding the HP 663xB and 66332A firmware
 
 A new ROM with transparent support for option 760 (relay board), allowing easy control of the output voltage polarity via keyboard, knob or SCPI. 
 No more need to enter the Output menu or enter the `OUTP` SCPI commands.
 
-*TODO*
+**You do not need a disassembly, decompiled C, TSV files, or Ghidra to build the target binaries.** Each builder verifies its own stock ROM, assembles the added Relay Option 760 signed-voltage code, and splices it into a copy. The two stock ROMs are not interchangeable. The targets are offline proofs of concept, not firmware tested on an instrument.
 
-Untested alpha versions are available in the FW directory. Waiting for the ROMs to arrive......
+### Status
+
+Untested alpha version. Waiting for the ROMs to arrive......
+
+### How to build the target binaries
+
+Start at the workspace root with Python 3.10+ and GNU binutils 2.43.1 built for `tic4x-coff` (see [toolchain setup](#toolchain-setup)). For each model you need just the stock image at the path shown below, its `patch/build_*.py`, and its `patch/signed_voltage.s`. The `.s` file is the source of the **added patch**, not a disassembly of the stock ROM.
+
+```sh
+# Use the supplied macOS arm64 tools, or substitute your own install prefix.
+export TIC4X_PREFIX="$PWD/66332A/tools/tic4x-coff-binutils-2.43.1/bin/tic4x-coff-"
+python3 663xB/patch/build_a0204.py      # 663xB-A.01.04.BIN -> 663xB-A.02.04.BIN
+python3 66332A/patch/build_a0203.py    # 66332A-A.01.03.BIN -> 66332A-A.02.03.BIN
+```
+
+### Directory map
+
+For a minimum build, you need the matching stock ROM, its model-specific patch builder and `.s` source, and a working `tic4x-coff` binutils toolchain. The target `A.02` images are produced by the builders. The other non-generated items below are needed only to regenerate the disassembly or are optional context and tools.
+
+#### Minimum inputs and other supplied files
+
+| Path relative to the workspace root | Contents and origin |
+|---|---|
+| `663xB/663xB-A.01.04.BIN`; `66332A/66332A-A.01.03.BIN` | Matching stock ROMs, required to build the corresponding `663xB-A.02.04.BIN` and `66332A-A.02.03.BIN` targets. `663xB` here refers to the 6632B, 6633B and 6634B family. |
+| `663xB/patch/build_a0204.py`, `663xB/patch/signed_voltage.s`; `66332A/patch/build_a0203.py`, `66332A/patch/signed_voltage.s` | Model-specific patch builders and source, required to build the targets. |
+| `66332A/tools/tic4x-coff-binutils*/` | Shared host toolchain: `bin/` contains the target-prefixed executables; `lib/`, `share/` and `tic4x-coff/` are installed support files. Built from GNU sources, not from firmware. A working equivalent toolchain may be used instead. |
+| `663xB/ghidra/scripts/`, `66332A/ghidra/scripts/` | Supplied, model-specific Java analysis scripts, needed only to regenerate the disassembly. Use the `663xB` scripts for the B family and the `66332` scripts for the A. |
+| `66332A/ghidra/TMS320C3x/` | Shared Ghidra processor extension, needed only to regenerate the disassembly and not extracted from either ROM. `data/languages/` holds the SLEIGH source and language/compiler specifications; `.sla` is compiled and `.sla.lock` is not a source input. Use this adapted module for **both** models. |
+| `66332A/tools/helpers/` | Optional authored tools: `rom.py` for interactive ROM inspection and `Disasm760.java` for inspecting selected ranges in Ghidra. Neither is required by the builds or exports. |
+
+
+#### Generated directories and contents after disassembly (see below)
+
+| Path relative to the workspace root | Contents and origin |
+|---|---|
+| `663xB/HP663xB.gpr` + `HP663xB.rep/`; `66332A/HP66332A.gpr` + `HP66332A.rep/` | Ghidra project marker and sibling database for the **stock** image. Ghidra creates and manages `idata/`, `user/` and `versioned/` inside each `.rep/`; keep the marker and database together. |
+| `663xB/analysis/`, `66332A/analysis/` | Machine-generated exports per stock ROM |
+
+#### Toolchain setup
+
+Skip this step if you have working `tic4x-coff-{as,ld,objcopy,nm,objdump}`. To recreate the toolchain directory on another host, start at the workspace root with a native C/C++ build toolchain, GNU make, zlib development files and the [GNU binutils 2.43.1 source archive](https://ftp.gnu.org/gnu/binutils/binutils-2.43.1.tar.xz). With the archive downloaded, run:
+
+```sh
+prefix="$PWD/66332A/tools/tic4x-coff-binutils-2.43.1"   # or another install directory
+src=$(mktemp -d)
+tar -xf /path/to/binutils-2.43.1.tar.xz -C "$src"
+(
+  set -e
+  mkdir "$src/build"
+  cd "$src/build"
+  ../binutils-2.43.1/configure --target=tic4x-coff --prefix="$prefix" \
+    --disable-nls --disable-werror --disable-gdb --disable-gdbserver \
+    --disable-gprofng --disable-sim --with-system-zlib --without-zstd
+  make MAKEINFO=true
+  make MAKEINFO=true install
+)
+export TIC4X_PREFIX="$prefix/bin/tic4x-coff-"
+```
+
+### Optional: Disassembly, regenerate the stock projects and analysis exports
+
+Only this step produces disassembly and pseudocode. It needs the stock ROMs, the two sets of Java scripts, the shared processor extension, Ghidra **12.2** and a compatible JDK (the macOS setup used JDK 25). It does not need the patch tools, previous projects, or any files from `analysis/`.
+
+Run the following blocks in the same shell from the workspace root. Choose a **new, private output directory under your home directory**, outside the publication tree. Keeping the isolated settings under `$HOME` matters: Ghidra uses a different settings subdirectory under a system temporary directory and would not find the extension at the path below.
+
+```sh
+work=$(mktemp -d "$HOME/663xx-stock.XXXXXXXX")
+printf 'Private analysis output: %s\n' "$work"
+mkdir "$work/663xB" "$work/66332A"
+export XDG_CONFIG_HOME="$work/config"    # separate Ghidra user settings for this shell
+ext="$XDG_CONFIG_HOME/ghidra/ghidra_12.2_PUBLIC/Extensions"
+mkdir -p "$ext"
+cp -R 66332A/ghidra/TMS320C3x "$ext/"
+
+# Homebrew example; elsewhere use <Ghidra 12.2 install>/support/analyzeHeadless.
+headless=/opt/homebrew/opt/ghidra/libexec/support/analyzeHeadless
+export JAVA_HOME=/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
+```
+
+Import each file as a raw little-endian TMS320C3x image at word address zero. Do not byte-swap it: one DSP address unit is four file bytes. `-noanalysis` suppresses generic auto-analysis; the model-specific scripts reconstruct initialized RAM, relocate code to its execution address and identify functions. Run `Export` before `Finish`: `Finish` consumes the newly written function index.
+
+```sh
+"$headless" "$work/663xB" HP663xB -import "$PWD/663xB/663xB-A.01.04.BIN" \
+  -loader BinaryLoader -processor TMS320C3x:LE:32:default -noanalysis \
+  -scriptPath "$PWD/663xB/ghidra/scripts" \
+  -postScript Analyze663xB.java \
+  -postScript Export663xB.java "$work/663xB/analysis" \
+  -postScript Finish663xB.java "$work/663xB/analysis"
+
+"$headless" "$work/66332A" HP66332A -import "$PWD/66332A/66332A-A.01.03.BIN" \
+  -loader BinaryLoader -processor TMS320C3x:LE:32:default -noanalysis \
+  -scriptPath "$PWD/66332A/ghidra/scripts" \
+  -postScript Analyze66332.java -postScript Check66332.java \
+  -postScript Export66332.java "$work/66332A/analysis" \
+  -postScript Finish66332.java "$work/66332A/analysis"
+```
+
+Each model directory under `$work` should now contain the `.gpr`/`.rep` pair and these six files in `analysis/`:
+
+| Generated files | What to expect |
+|---|---|
+| `firmware.asm`, `firmware.pseudo.c`, `fallback.pcode` | Stock word-addressed listing (including raw ROM words), Ghidra pseudocode, and intermediate code for functions the C decompiler missed. None is build input. |
+| `functions.tsv` | Function word address, ROM byte offset, name and decompiler status: 1,042 functions for B; 1,044 for A. Decompilation is time-limited, so status and fallback coverage can vary. |
+| `strings.tsv` | Printable string candidates and their locations: 582 for B; 394 for A. |
+| `diagnostics.tsv` | Diagnostic codes, record and string addresses, and message text: 82 entries per model. All counts exclude the header. |
+

@@ -1,0 +1,13 @@
+*/analysis/**
+663xB/HP663xB.rep/**
+66332A/HP66332A.rep/**
+*/patch/verify/**
+*/patch/build/**
+*.gpr
+66332A/notes/**
+patch_log.txt
+66332A/tools/tic4x-coff-binutils-*
+663x Programming Guide_9018-01225.pdf
+test_getcal.py
+CONTINUATION.md
+WHAT_TO_PUBLISH.md
