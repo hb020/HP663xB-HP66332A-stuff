@@ -7,9 +7,9 @@ G vs_present:
 G 00d404  0f2b0000  PUSH AR3
 G 00d405  080b0014  LDI SP,AR3
 G 00d406  084a0b02  LDI *-AR3(0x2),AR2
-G 00d407  6200d514  CALL 0x0000d514
+G 00d407  6200d516  CALL 0x0000d516
 G 00d408  0fa00000  PUSHF R0E
-G 00d409  6200d4ed  CALL 0x0000d4ed
+G 00d409  6200d4ef  CALL 0x0000d4ef
 G 00d40a  18740001  SUBI #0x1,SP
 G 00d40b  0e2b0000  POP AR3
 G 00d40c  78800000  RETSU
@@ -25,10 +25,10 @@ G 00d413  084a0b02  LDI *-AR3(0x2),AR2
 G 00d414  0841c200  LDI *AR2,R1
 G 00d415  04e10002  CMPI #0x2,R1
 G 00d416  6a060002  BNE 0x0000d419
-G 00d417  6200d514  CALL 0x0000d514
+G 00d417  6200d516  CALL 0x0000d516
 G 00d418  6a000001  BU 0x0000d41a
 G vq_value:
-G 00d419  6200d51e  CALL 0x0000d51e
+G 00d419  6200d520  CALL 0x0000d520
 G vq_store:
 G 00d41a  084a0b03  LDI *-AR3(0x3),AR2
 G 00d41b  1440c200  STF R0E,*AR2
@@ -46,7 +46,7 @@ G 00d424  080b0014  LDI SP,AR3
 G 00d425  0f240000  PUSH R4
 G 00d426  0fa60000  PUSHF R6E
 G 00d427  084a0b02  LDI *-AR3(0x2),AR2
-G 00d428  6200d514  CALL 0x0000d514
+G 00d428  6200d516  CALL 0x0000d516
 G 00d429  08640005  LDI #0x5,R4
 G 00d42a  07060000  LDF R0E,R6E
 G 00d42b  6a0a0002  BGE 0x0000d42e
@@ -90,7 +90,7 @@ G 00d44b  084a0b02  LDI *-AR3(0x2),AR2
 G 00d44c  0841c200  LDI *AR2,R1
 G 00d44d  04e10002  CMPI #0x2,R1
 G 00d44e  6a060002  BNE 0x0000d451
-G 00d44f  6200d514  CALL 0x0000d514
+G 00d44f  6200d516  CALL 0x0000d516
 G 00d450  6a00000b  BU 0x0000d45c
 G tq_value:
 G 00d451  07201ad8  LDF @0x1ad8,R0E
@@ -264,150 +264,419 @@ G 00d4df  6000678f  BR 0x0000678f
 G fg_present:
 G 00d4e0  0f2b0000  PUSH AR3
 G 00d4e1  080b0014  LDI SP,AR3
-G 00d4e2  6200d525  CALL 0x0000d525
+G 00d4e2  6200d527  CALL 0x0000d527
 G 00d4e3  15201b28  STI R0,@0x1b28
-G 00d4e4  6200d51e  CALL 0x0000d51e
+G 00d4e4  6200d520  CALL 0x0000d520
 G 00d4e5  08480b02  LDI *-AR3(0x2),AR0
 G 00d4e6  1440c000  STF R0E,*AR0
 G 00d4e7  0e2b0000  POP AR3
 G 00d4e8  78800000  RETSU
 G sv_fp_set:
-G 00d4e9  62003ff9  CALL 0x00003ff9
-G 00d4ea  04e00000  CMPI #0x0,R0
-G 00d4eb  6a060001  BNE 0x0000d4ed
-G 00d4ec  60006799  BR 0x00006799
+G 00d4e9  082032f8  LDI @0x32f8,R0
+G 00d4ea  6a0600ec  BNE 0x0000d5d7
+G sv_fp_program:
+G 00d4eb  62003ff9  CALL 0x00003ff9
+G 00d4ec  04e00000  CMPI #0x0,R0
+G 00d4ed  6a060001  BNE 0x0000d4ef
+G 00d4ee  60006799  BR 0x00006799
 G sv_apply:
-G 00d4ed  0f2b0000  PUSH AR3
-G 00d4ee  080b0014  LDI SP,AR3
-G 00d4ef  0f240000  PUSH R4
-G 00d4f0  0fa60000  PUSHF R6E
-G 00d4f1  08640000  LDI #0x0,R4
-G 00d4f2  07460b02  LDF *-AR3(0x2),R6E
-G 00d4f3  6a0a0002  BGE 0x0000d4f6
-G 00d4f4  08640001  LDI #0x1,R4
-G 00d4f5  00060006  ABSF R6E,R6E
+G 00d4ef  0f2b0000  PUSH AR3
+G 00d4f0  080b0014  LDI SP,AR3
+G 00d4f1  0f240000  PUSH R4
+G 00d4f2  0fa60000  PUSHF R6E
+G 00d4f3  08640000  LDI #0x0,R4
+G 00d4f4  07460b02  LDF *-AR3(0x2),R6E
+G 00d4f5  6a0a0002  BGE 0x0000d4f8
+G 00d4f6  08640001  LDI #0x1,R4
+G 00d4f7  00060006  ABSF R6E,R6E
 G ap_mag:
-G 00d4f6  072003fd  LDF @0x3fd,R0E
-G 00d4f7  0fa00000  PUSHF R0E
-G 00d4f8  0fa60000  PUSHF R6E
-G 00d4f9  07201b20  LDF @0x1b20,R0E
-G 00d4fa  0fa00000  PUSHF R0E
-G 00d4fb  62005015  CALL 0x00005015
-G 00d4fc  18740003  SUBI #0x3,SP
-G 00d4fd  04e00000  CMPI #0x0,R0
-G 00d4fe  6a050002  BEQ 0x0000d501
-G 00d4ff  0860ffe1  LDI #-0x1f,R0
-G 00d500  6a00000f  BU 0x0000d510
+G 00d4f8  072003fd  LDF @0x3fd,R0E
+G 00d4f9  0fa00000  PUSHF R0E
+G 00d4fa  0fa60000  PUSHF R6E
+G 00d4fb  07201b20  LDF @0x1b20,R0E
+G 00d4fc  0fa00000  PUSHF R0E
+G 00d4fd  62005015  CALL 0x00005015
+G 00d4fe  18740003  SUBI #0x3,SP
+G 00d4ff  04e00000  CMPI #0x0,R0
+G 00d500  6a050002  BEQ 0x0000d503
+G 00d501  0860ffe1  LDI #-0x1f,R0
+G 00d502  6a00000f  BU 0x0000d512
 G ap_ok:
-G 00d501  6287ff2b  CALL 0x0087ff2b
-G 00d502  08020000  LDI R0,R2
-G 00d503  08000004  LDI R4,R0
-G 00d504  09e00017  LSH #0x17,R0
-G 00d505  08211ae6  LDI @0x1ae6,R1
-G 00d506  02a119ce  AND @0x19ce,R1
-G 00d507  10010000  OR R0,R1
-G 00d508  15211ae6  STI R1,@0x1ae6
-G 00d509  14261ad7  STF R6E,@0x1ad7
-G 00d50a  0f220000  PUSH R2
-G 00d50b  62008ec1  CALL 0x00008ec1
-G 00d50c  18740001  SUBI #0x1,SP
-G 00d50d  0fa60000  PUSHF R6E
-G 00d50e  62006799  CALL 0x00006799
-G 00d50f  18740001  SUBI #0x1,SP
+G 00d503  6287ff2b  CALL 0x0087ff2b
+G 00d504  08020000  LDI R0,R2
+G 00d505  08000004  LDI R4,R0
+G 00d506  09e00017  LSH #0x17,R0
+G 00d507  08211ae6  LDI @0x1ae6,R1
+G 00d508  02a119ce  AND @0x19ce,R1
+G 00d509  10010000  OR R0,R1
+G 00d50a  15211ae6  STI R1,@0x1ae6
+G 00d50b  14261ad7  STF R6E,@0x1ad7
+G 00d50c  0f220000  PUSH R2
+G 00d50d  62008ec1  CALL 0x00008ec1
+G 00d50e  18740001  SUBI #0x1,SP
+G 00d50f  0fa60000  PUSHF R6E
+G 00d510  62006799  CALL 0x00006799
+G 00d511  18740001  SUBI #0x1,SP
 G ap_ret:
-G 00d510  0ea60000  POPF R6E
-G 00d511  0e240000  POP R4
-G 00d512  0e2b0000  POP AR3
-G 00d513  78800000  RETSU
+G 00d512  0ea60000  POPF R6E
+G 00d513  0e240000  POP R4
+G 00d514  0e2b0000  POP AR3
+G 00d515  78800000  RETSU
 G sv_pval:
-G 00d514  0841c200  LDI *AR2,R1
-G 00d515  04e10002  CMPI #0x2,R1
-G 00d516  6a050002  BEQ 0x0000d519
-G 00d517  07400201  LDF *+AR2(0x1),R0E
-G 00d518  78800000  RETSU
+G 00d516  0841c200  LDI *AR2,R1
+G 00d517  04e10002  CMPI #0x2,R1
+G 00d518  6a050002  BEQ 0x0000d51b
+G 00d519  07400201  LDF *+AR2(0x1),R0E
+G 00d51a  78800000  RETSU
 G pv_kw:
-G 00d519  072003fd  LDF @0x3fd,R0E
-G 00d51a  08410201  LDI *+AR2(0x1),R1
-G 00d51b  6a060001  BNE 0x0000d51d
-G 00d51c  0b800000  NEGF R0E,R0E
+G 00d51b  072003fd  LDF @0x3fd,R0E
+G 00d51c  08410201  LDI *+AR2(0x1),R1
+G 00d51d  6a060001  BNE 0x0000d51f
+G 00d51e  0b800000  NEGF R0E,R0E
 G pv_ret:
-G 00d51d  78800000  RETSU
+G 00d51f  78800000  RETSU
 G sv_vset_signed:
-G 00d51e  07201ad7  LDF @0x1ad7,R0E
-G 00d51f  08211ae6  LDI @0x1ae6,R1
-G 00d520  09e1ffe9  LSH #-0x17,R1
-G 00d521  1a610001  TSTB #0x1,R1
-G 00d522  6a050001  BEQ 0x0000d524
-G 00d523  0b800000  NEGF R0E,R0E
+G 00d520  07201ad7  LDF @0x1ad7,R0E
+G 00d521  08211ae6  LDI @0x1ae6,R1
+G 00d522  09e1ffe9  LSH #-0x17,R1
+G 00d523  1a610001  TSTB #0x1,R1
+G 00d524  6a050001  BEQ 0x0000d526
+G 00d525  0b800000  NEGF R0E,R0E
 G vg_ret:
-G 00d524  78800000  RETSU
+G 00d526  78800000  RETSU
 G sv_minptr:
-G 00d525  08600000  LDI #0x0,R0
-G 00d526  1060d55a  OR #0xd55a,R0
-G 00d527  08080000  LDI R0,AR0
-G 00d528  082103fd  LDI @0x3fd,R1
-G 00d529  08620003  LDI #0x3,R2
+G 00d527  08600000  LDI #0x0,R0
+G 00d528  1060d617  OR #0xd617,R0
+G 00d529  08080000  LDI R0,AR0
+G 00d52a  082103fd  LDI @0x3fd,R1
+G 00d52b  08620003  LDI #0x3,R2
 G mp_loop:
-G 00d52a  04c1c000  CMPI *AR0,R1
-G 00d52b  6a050007  BEQ 0x0000d533
-G 00d52c  02680002  ADDI #0x2,AR0
-G 00d52d  18620001  SUBI #0x1,R2
-G 00d52e  6a06fffb  BNE 0x0000d52a
-G 00d52f  08600088  LDI #0x88,R0
-G 00d530  09e00010  LSH #0x10,R0
-G 00d531  10601b20  OR #0x1b20,R0
-G 00d532  78800000  RETSU
+G 00d52c  04c1c000  CMPI *AR0,R1
+G 00d52d  6a050007  BEQ 0x0000d535
+G 00d52e  02680002  ADDI #0x2,AR0
+G 00d52f  18620001  SUBI #0x1,R2
+G 00d530  6a06fffb  BNE 0x0000d52c
+G 00d531  08600088  LDI #0x88,R0
+G 00d532  09e00010  LSH #0x10,R0
+G 00d533  10601b20  OR #0x1b20,R0
+G 00d534  78800000  RETSU
 G mp_hit:
-G 00d533  08000008  LDI AR0,R0
-G 00d534  02600001  ADDI #0x1,R0
-G 00d535  78800000  RETSU
+G 00d535  08000008  LDI AR0,R0
+G 00d536  02600001  ADDI #0x1,R0
+G 00d537  78800000  RETSU
 G sv_save_record:
-G 00d536  6287ff2b  CALL 0x0087ff2b
-G 00d537  0f200000  PUSH R0
-G 00d538  08620010  LDI #0x10,R2
+G 00d538  6287ff2b  CALL 0x0087ff2b
+G 00d539  0f200000  PUSH R0
+G 00d53a  08620010  LDI #0x10,R2
 G sr_copy:
-G 00d539  08412101  LDI *AR1++(0x1),R1
-G 00d53a  15412001  STI R1,*AR0++(0x1)
-G 00d53b  18620001  SUBI #0x1,R2
-G 00d53c  6a06fffc  BNE 0x0000d539
-G 00d53d  08211ca1  LDI @0x1ca1,R1
-G 00d53e  1a610004  TSTB #0x4,R1
-G 00d53f  6a050009  BEQ 0x0000d549
-G 00d540  09e1ffff  LSH #-0x1,R1
-G 00d541  0842040f  LDI *+AR4(0xf),R2
-G 00d542  09e2ffe9  LSH #-0x17,R2
-G 00d543  1a810002  XOR R2,R1
-G 00d544  1a610001  TSTB #0x1,R1
-G 00d545  6a050003  BEQ 0x0000d549
-G 00d546  07410401  LDF *+AR4(0x1),R1E
-G 00d547  0b810001  NEGF R1E,R1E
-G 00d548  14410401  STF R1E,*+AR4(0x1)
+G 00d53b  08412101  LDI *AR1++(0x1),R1
+G 00d53c  15412001  STI R1,*AR0++(0x1)
+G 00d53d  18620001  SUBI #0x1,R2
+G 00d53e  6a06fffc  BNE 0x0000d53b
+G 00d53f  08211ca1  LDI @0x1ca1,R1
+G 00d540  1a610004  TSTB #0x4,R1
+G 00d541  6a050009  BEQ 0x0000d54b
+G 00d542  09e1ffff  LSH #-0x1,R1
+G 00d543  0842040f  LDI *+AR4(0xf),R2
+G 00d544  09e2ffe9  LSH #-0x17,R2
+G 00d545  1a810002  XOR R2,R1
+G 00d546  1a610001  TSTB #0x1,R1
+G 00d547  6a050003  BEQ 0x0000d54b
+G 00d548  07410401  LDF *+AR4(0x1),R1E
+G 00d549  0b810001  NEGF R1E,R1E
+G 00d54a  14410401  STF R1E,*+AR4(0x1)
 G sr_done:
-G 00d549  62008ec1  CALL 0x00008ec1
-G 00d54a  18740001  SUBI #0x1,SP
-G 00d54b  600061a1  BR 0x000061a1
+G 00d54b  62008ec1  CALL 0x00008ec1
+G 00d54c  18740001  SUBI #0x1,SP
+G 00d54d  600061a1  BR 0x000061a1
 G sv_recall_idle:
-G 00d54c  07201ad8  LDF @0x1ad8,R0E
-G 00d54d  6a0a000a  BGE 0x0000d558
-G 00d54e  62003ff9  CALL 0x00003ff9
-G 00d54f  04e00000  CMPI #0x0,R0
-G 00d550  6a060007  BNE 0x0000d558
-G 00d551  6287ff2b  CALL 0x0087ff2b
-G 00d552  0f200000  PUSH R0
-G 00d553  07201ad8  LDF @0x1ad8,R0E
-G 00d554  00000000  ABSF R0E,R0E
-G 00d555  14201ad8  STF R0E,@0x1ad8
-G 00d556  62008ec1  CALL 0x00008ec1
-G 00d557  18740001  SUBI #0x1,SP
+G 00d54e  07201ad8  LDF @0x1ad8,R0E
+G 00d54f  6a0a000a  BGE 0x0000d55a
+G 00d550  62003ff9  CALL 0x00003ff9
+G 00d551  04e00000  CMPI #0x0,R0
+G 00d552  6a060007  BNE 0x0000d55a
+G 00d553  6287ff2b  CALL 0x0087ff2b
+G 00d554  0f200000  PUSH R0
+G 00d555  07201ad8  LDF @0x1ad8,R0E
+G 00d556  00000000  ABSF R0E,R0E
+G 00d557  14201ad8  STF R0E,@0x1ad8
+G 00d558  62008ec1  CALL 0x00008ec1
+G 00d559  18740001  SUBI #0x1,SP
 G ri_done:
-G 00d558  08211ae6  LDI @0x1ae6,R1
-G 00d559  78800000  RETSU
-G 00d55a  0423cccd  .word (vtab)
-G 00d55b  04dc3333  .word (vtab)
-G 00d55c  0375b22d  .word (vtab)
-G 00d55d  038a4dd3  .word (vtab)
-G 00d55e  0323ced9  .word (vtab)
-G 00d55f  03dc3127  .word (vtab)
+G 00d55a  082132f8  LDI @0x32f8,R1
+G 00d55b  6a050001  BEQ 0x0000d55d
+G 00d55c  6200d5fe  CALL 0x0000d5fe
+G ri_resume:
+G 00d55d  08211ae6  LDI @0x1ae6,R1
+G 00d55e  78800000  RETSU
+G vl_reset:
+G 00d55f  6200d607  CALL 0x0000d607
+G 00d560  08200421  LDI @0x421,R0
+G 00d561  78800000  RETSU
+G vl_bounds:
+G 00d562  62003ff9  CALL 0x00003ff9
+G 00d563  08090000  LDI R0,AR1
+G 00d564  04e00000  CMPI #0x0,R0
+G 00d565  6a050004  BEQ 0x0000d56a
+G 00d566  6200d527  CALL 0x0000d527
+G 00d567  08080000  LDI R0,AR0
+G 00d568  0741c000  LDF *AR0,R1E
+G 00d569  6a000001  BU 0x0000d56b
+G vl_unsigned:
+G 00d56a  07211b20  LDF @0x1b20,R1E
+G vl_model:
+G 00d56b  142132fb  STF R1E,@0x32fb
+G 00d56c  07020001  LDF R1E,R2E
+G 00d56d  072303fd  LDF @0x3fd,R3E
+G 00d56e  082032f8  LDI @0x32f8,R0
+G 00d56f  1a600001  TSTB #0x1,R0
+G 00d570  6a050003  BEQ 0x0000d574
+G 00d571  072232f9  LDF @0x32f9,R2E
+G 00d572  04020001  CMPF R1E,R2E
+G 00d573  43820001  LDFLT R1E,R2E
+G vl_hi:
+G 00d574  1a600002  TSTB #0x2,R0
+G 00d575  6a050003  BEQ 0x0000d579
+G 00d576  072332fa  LDF @0x32fa,R3E
+G 00d577  04030001  CMPF R1E,R3E
+G 00d578  43830001  LDFLT R1E,R3E
+G vl_bounds_done:
+G 00d579  78800000  RETSU
+G vl_get_lo:
+G 00d57a  6200d562  CALL 0x0000d562
+G 00d57b  07000002  LDF R2E,R0E
+G 00d57c  6a000002  BU 0x0000d57f
+G vl_get_hi:
+G 00d57d  6200d562  CALL 0x0000d562
+G 00d57e  07000003  LDF R3E,R0E
+G vl_get_out:
+G 00d57f  08080014  LDI SP,AR0
+G 00d580  08480801  LDI *-AR0(0x1),AR0
+G 00d581  1440c000  STF R0E,*AR0
+G 00d582  78800000  RETSU
+G vl_adjust:
+G 00d583  04ea0000  CMPI #0x0,AR2
+G 00d584  6a060003  BNE 0x0000d588
+G 00d585  082832f8  LDI @0x32f8,AR0
+G 00d586  04e80000  CMPI #0x0,AR0
+G 00d587  6a05002a  BEQ 0x0000d5b2
+G vl_adjust_live:
+G 00d588  0fa00000  PUSHF R0E
+G 00d589  0fa10000  PUSHF R1E
+G 00d58a  0f2a0000  PUSH AR2
+G 00d58b  6200d562  CALL 0x0000d562
+G 00d58c  0e2a0000  POP AR2
+G 00d58d  08690003  LDI #0x3,AR1
+G 00d58e  04ea0001  CMPI #0x1,AR2
+G 00d58f  6a05000a  BEQ 0x0000d59a
+G 00d590  04ea0002  CMPI #0x2,AR2
+G 00d591  6a05000a  BEQ 0x0000d59c
+G 00d592  08600000  LDI #0x0,R0
+G 00d593  04020001  CMPF R1E,R2E
+G 00d594  54e00001  LDIGT #0x1,R0
+G 00d595  042303fd  CMPF @0x3fd,R3E
+G 00d596  6a0a0001  BGE 0x0000d598
+G 00d597  10600002  OR #0x2,R0
+G vl_flash_mask:
+G 00d598  08090000  LDI R0,AR1
+G 00d599  6a000003  BU 0x0000d59d
+G vl_lo_item:
+G 00d59a  07020001  LDF R1E,R2E
+G 00d59b  6a000001  BU 0x0000d59d
+G vl_hi_item:
+G 00d59c  072303fd  LDF @0x3fd,R3E
+G vl_compare:
+G 00d59d  0ea10000  POPF R1E
+G 00d59e  0ea00000  POPF R0E
+G 00d59f  04010002  CMPF R2E,R1E
+G 00d5a0  6a07000a  BLT 0x0000d5ab
+G 00d5a1  04010003  CMPF R3E,R1E
+G 00d5a2  6a090004  BGT 0x0000d5a7
+G 00d5a3  04000002  CMPF R2E,R0E
+G 00d5a4  6a070006  BLT 0x0000d5ab
+G 00d5a5  04000003  CMPF R3E,R0E
+G 00d5a6  6a08000b  BLE 0x0000d5b2
+G vl_ceiling:
+G 00d5a7  07000003  LDF R3E,R0E
+G 00d5a8  1a690002  TSTB #0x2,AR1
+G 00d5a9  6a060004  BNE 0x0000d5ae
+G 00d5aa  78800000  RETSU
+G vl_floor:
+G 00d5ab  07000002  LDF R2E,R0E
+G 00d5ac  1a690001  TSTB #0x1,AR1
+G 00d5ad  6a050004  BEQ 0x0000d5b2
+G vl_mark:
+G 00d5ae  08281d36  LDI @0x1d36,AR0
+G 00d5af  152832fc  STI AR0,@0x32fc
+G 00d5b0  08680001  LDI #0x1,AR0
+G 00d5b1  152832fd  STI AR0,@0x32fd
+G vl_done:
+G 00d5b2  78800000  RETSU
+G vl_kind:
+G 00d5b3  0841c000  LDI *AR0,R1
+G 00d5b4  1ae1d4d8  XOR #0xd4d8,R1
+G 00d5b5  6a05000b  BEQ 0x0000d5c1
+G 00d5b6  0841c000  LDI *AR0,R1
+G 00d5b7  1ae1d57a  XOR #0xd57a,R1
+G 00d5b8  6a050006  BEQ 0x0000d5bf
+G 00d5b9  0841c000  LDI *AR0,R1
+G 00d5ba  1ae1d57d  XOR #0xd57d,R1
+G 00d5bb  086affff  LDI #-0x1,AR2
+G 00d5bc  04e10000  CMPI #0x0,R1
+G 00d5bd  52ea0002  LDIEQ #0x2,AR2
+G 00d5be  78800000  RETSU
+G vl_is_lo:
+G 00d5bf  086a0001  LDI #0x1,AR2
+G 00d5c0  78800000  RETSU
+G vl_is_volt:
+G 00d5c1  086a0000  LDI #0x0,AR2
+G 00d5c2  78800000  RETSU
+G vl_knob:
+G 00d5c3  07000001  LDF R1E,R0E
+G 00d5c4  0808000c  LDI AR4,AR0
+G 00d5c5  6200d5b3  CALL 0x0000d5b3
+G 00d5c6  04ea0000  CMPI #0x0,AR2
+G 00d5c7  6a070004  BLT 0x0000d5cc
+G 00d5c8  0fa30000  PUSHF R3E
+G 00d5c9  07410301  LDF *+AR3(0x1),R1E
+G 00d5ca  6200d583  CALL 0x0000d583
+G 00d5cb  0ea30000  POPF R3E
+G vl_knob_store:
+G 00d5cc  07010000  LDF R0E,R1E
+G 00d5cd  14410301  STF R1E,*+AR3(0x1)
+G 00d5ce  78800000  RETSU
+G vl_arrow:
+G 00d5cf  08480401  LDI *+AR4(0x1),AR0
+G 00d5d0  6200d5b3  CALL 0x0000d5b3
+G 00d5d1  04ea0000  CMPI #0x0,AR2
+G 00d5d2  6a070002  BLT 0x0000d5d5
+G 00d5d3  072105eb  LDF @0x5eb,R1E
+G 00d5d4  6200d583  CALL 0x0000d583
+G vl_arrow_store:
+G 00d5d5  142005eb  STF R0E,@0x5eb
+G 00d5d6  78800000  RETSU
+G vl_enter_volt:
+G 00d5d7  086a0000  LDI #0x0,AR2
+G 00d5d8  6a000003  BU 0x0000d5dc
+G vl_set_lo:
+G 00d5d9  086a0001  LDI #0x1,AR2
+G 00d5da  6a000001  BU 0x0000d5dc
+G vl_set_hi:
+G 00d5db  086a0002  LDI #0x2,AR2
+G vl_enter:
+G 00d5dc  0f2b0000  PUSH AR3
+G 00d5dd  080b0014  LDI SP,AR3
+G 00d5de  07400b02  LDF *-AR3(0x2),R0E
+G 00d5df  07010000  LDF R0E,R1E
+G 00d5e0  6200d583  CALL 0x0000d583
+G 00d5e1  08410b01  LDI *-AR3(0x1),R1
+G 00d5e2  04e148a5  CMPI #0x48a5,R1
+G 00d5e3  6a060001  BNE 0x0000d5e5
+G 00d5e4  142005eb  STF R0E,@0x5eb
+G vl_dispatch:
+G 00d5e5  04ea0000  CMPI #0x0,AR2
+G 00d5e6  6a060005  BNE 0x0000d5ec
+G 00d5e7  0fa00000  PUSHF R0E
+G 00d5e8  6200d4eb  CALL 0x0000d4eb
+G 00d5e9  18740001  SUBI #0x1,SP
+G 00d5ea  0e2b0000  POP AR3
+G 00d5eb  78800000  RETSU
+G vl_save_bound:
+G 00d5ec  082132f8  LDI @0x32f8,R1
+G 00d5ed  04ea0001  CMPI #0x1,AR2
+G 00d5ee  6a060006  BNE 0x0000d5f5
+G 00d5ef  142032f9  STF R0E,@0x32f9
+G 00d5f0  03610001  ANDN #0x1,R1
+G 00d5f1  042032fb  CMPF @0x32fb,R0E
+G 00d5f2  6a050007  BEQ 0x0000d5fa
+G 00d5f3  10610001  OR #0x1,R1
+G 00d5f4  6a000005  BU 0x0000d5fa
+G vl_save_hi:
+G 00d5f5  142032fa  STF R0E,@0x32fa
+G 00d5f6  03610002  ANDN #0x2,R1
+G 00d5f7  042003fd  CMPF @0x3fd,R0E
+G 00d5f8  6a050001  BEQ 0x0000d5fa
+G 00d5f9  10610002  OR #0x2,R1
+G vl_save_flags:
+G 00d5fa  152132f8  STI R1,@0x32f8
+G 00d5fb  08600000  LDI #0x0,R0
+G 00d5fc  0e2b0000  POP AR3
+G 00d5fd  78800000  RETSU
+G vl_recall:
+G 00d5fe  6200d562  CALL 0x0000d562
+G 00d5ff  07201ad7  LDF @0x1ad7,R0E
+G 00d600  04e90000  CMPI #0x0,AR1
+G 00d601  6a050001  BEQ 0x0000d603
+G 00d602  6200d520  CALL 0x0000d520
+G vl_restored:
+G 00d603  04000002  CMPF R2E,R0E
+G 00d604  6a070002  BLT 0x0000d607
+G 00d605  04000003  CMPF R3E,R0E
+G 00d606  6a08ffab  BLE 0x0000d5b2
+G vl_clear:
+G 00d607  08600000  LDI #0x0,R0
+G 00d608  152032f8  STI R0,@0x32f8
+G 00d609  152032fd  STI R0,@0x32fd
+G 00d60a  78800000  RETSU
+G vl_annunciators:
+G 00d60b  1020062b  OR @0x62b,R0
+G 00d60c  082132fd  LDI @0x32fd,R1
+G 00d60d  6a05ffa4  BEQ 0x0000d5b2
+G 00d60e  08211d36  LDI @0x1d36,R1
+G 00d60f  182132fc  SUBI @0x32fc,R1
+G 00d610  04e103e8  CMPI #0x3e8,R1
+G 00d611  6a040002  BHS 0x0000d614
+G 00d612  10600100  OR #0x100,R0
+G 00d613  78800000  RETSU
+G vl_expired:
+G 00d614  08610000  LDI #0x0,R1
+G 00d615  152132fd  STI R1,@0x32fd
+G 00d616  78800000  RETSU
+G 00d617  0423cccd  .word (vtab)
+G 00d618  04dc3333  .word (vtab)
+G 00d619  0375b22d  .word (vtab)
+G 00d61a  038a4dd3  .word (vtab)
+G 00d61b  0323ced9  .word (vtab)
+G 00d61c  03dc3127  .word (vtab)
+G 00d61d  00003325  .word (menu)
+G 00d61e  00003329  .word (menu)
+G 00d61f  0000d622  .word (menu)
+G 00d620  0000d626  .word (menu)
+G 00d621  00000000  .word (menu)
+G 00d622  00000153  .word (menu)
+G 00d623  0000d62a  .word (menu)
+G 00d624  0000d634  .word (menu)
+G 00d625  0000c5fa  .word (menu)
+G 00d626  00000153  .word (menu)
+G 00d627  0000d62f  .word (menu)
+G 00d628  0000d63c  .word (menu)
+G 00d629  0000c5fa  .word (menu)
+G 00d62a  0000d57a  .word (menu)
+G 00d62b  0000d5d9  .word (menu)
+G 00d62c  008832fb  .word (menu)
+G 00d62d  008803fd  .word (menu)
+G 00d62e  00881b21  .word (menu)
+G 00d62f  0000d57d  .word (menu)
+G 00d630  0000d5db  .word (menu)
+G 00d631  008832fb  .word (menu)
+G 00d632  008803fd  .word (menu)
+G 00d633  00881b21  .word (menu)
+G 00d634  00000056  .word (menu)
+G 00d635  0000004c  .word (menu)
+G 00d636  00000049  .word (menu)
+G 00d637  0000004d  .word (menu)
+G 00d638  0000003a  .word (menu)
+G 00d639  0000004c  .word (menu)
+G 00d63a  0000004f  .word (menu)
+G 00d63b  00000000  .word (menu)
+G 00d63c  00000056  .word (menu)
+G 00d63d  0000004c  .word (menu)
+G 00d63e  00000049  .word (menu)
+G 00d63f  0000004d  .word (menu)
+G 00d640  0000003a  .word (menu)
+G 00d641  00000048  .word (menu)
+G 00d642  00000049  .word (menu)
+G 00d643  00000000  .word (menu)
 ROUTINE sv_volt_set     d400  13 instructions, 2 exit paths: stack balanced, callee-saved OK
 ROUTINE sv_volt_q       d40d  18 instructions, 2 exit paths: stack balanced, callee-saved OK
 ROUTINE sv_vtrig_set    d41f  38 instructions, 2 exit paths: stack balanced, callee-saved OK
@@ -426,15 +695,31 @@ ROUTINE sv_mtr_high     d4c0   3 instructions, 1 exit paths: stack balanced, cal
 ROUTINE sv_mtr_low      d4c3   2 instructions, 1 exit paths: stack balanced, callee-saved OK
 ROUTINE sv_mtr_common   d4c5  19 instructions, 2 exit paths: stack balanced, callee-saved OK
 ROUTINE sv_fp_get       d4d8  17 instructions, 2 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_fp_set       d4e9   4 instructions, 2 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_apply        d4ed  39 instructions, 1 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_pval         d514  10 instructions, 2 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_vset_signed  d51e   7 instructions, 1 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_minptr       d525  17 instructions, 2 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_save_record  d536  22 instructions, 1 exit paths: stack balanced, callee-saved OK
-ROUTINE sv_recall_idle  d54c  14 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_fp_set       d4e9   2 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_apply        d4ef  39 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_pval         d516  10 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_vset_signed  d520   7 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_minptr       d527  17 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_save_record  d538  22 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_recall_idle  d54e  17 instructions, 1 exit paths: stack balanced, callee-saved OK
 ROUTINE sv_acq_open     d476   8 instructions, 1 exit paths: stack balanced, callee-saved OK
 ROUTINE sv_relay_applied d47e  19 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE sv_fp_program   d4eb   4 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_reset        d55f   3 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_recall       d5fe  10 instructions, 3 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_clear        d607   4 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_bounds       d562  24 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_get_lo       d57a   7 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_get_hi       d57d   6 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_kind         d5b3  16 instructions, 3 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_enter_volt   d5d7  36 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_set_lo       d5d9  36 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_set_hi       d5db  35 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_adjust       d583  48 instructions, 2 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_knob         d5c3  12 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_arrow        d5cf   8 instructions, 1 exit paths: stack balanced, callee-saved OK
+ROUTINE vl_annunciators d60b  13 instructions, 3 exit paths: stack balanced, callee-saved OK
+HOOK 3400 = 0000d61d -> vl_menu       OK
 HOOK 1dad = 0000d400 -> sv_volt_set   OK
 HOOK 1db0 = 0000d40d -> sv_volt_q     OK
 HOOK 1d8f = 0000d41f -> sv_vtrig_set  OK
@@ -454,6 +739,10 @@ HOOK bcbd = 0000d4c3 -> sv_mtr_low    OK
 HOOK 72ae : CALL 0x0000d461 -> sv_trigger OK
 HOOK 7306 : CALL 0x0000d461 -> sv_trigger OK
 HOOK 77c2 : CALL 0x0000d461 -> sv_trigger OK
+HOOK 0813 : CALL 0x0000d55f -> vl_reset
+HOOK 48ce : CALL 0x0000d5cf -> vl_arrow
+HOOK 48d6 : CALL 0x0000d5cf -> vl_arrow
+HOOK 4b5c : BR 0x0000d60b -> vl_annunciators
 HOOK 52a0 : BR 0x0000d491 -> sv_meas_dc
 HOOK 52f2 : BR 0x0000d49a -> sv_meas_high
 HOOK 531b : BR 0x0000d49d -> sv_meas_low
@@ -466,7 +755,9 @@ HOOK 543c : BR 0x0000d494 -> sv_meas_max
 HOOK 5465 : BR 0x0000d497 -> sv_meas_min
 HOOK 5613 : CALL 0x0000d476 -> sv_acq_open
 HOOK 5d5e : CALL 0x0000d47e -> sv_relay_applied
-HOOK 6159 : CALL 0x0000d54c -> sv_recall_idle
-HOOK 619c : BR 0x0000d536 -> sv_save_record
+HOOK 602d : CALL 0x0000d5c3 -> vl_knob
+HOOK 603a : CALL 0x0000d5c3 -> vl_knob
+HOOK 6159 : CALL 0x0000d54e -> sv_recall_idle
+HOOK 619c : BR 0x0000d538 -> sv_save_record
 VERSION .cinit revision "A.02.03", COMP ROM? "A02 A03"
 RESULT PASS

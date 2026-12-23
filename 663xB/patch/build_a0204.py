@@ -53,6 +53,11 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def source_digest():
+    return digest(b'\0'.join(p.read_bytes() for p in
+                             (SRC, ROOT.parent / "panel_limits.inc", ROOT.parent / "panel_menu.inc")))
+
+
 def compile_patch(prefix):
     with tempfile.TemporaryDirectory() as tmp:
         td = Path(tmp)
@@ -62,17 +67,17 @@ def compile_patch(prefix):
             return subprocess.run([prefix + tool, *args], cwd=td, check=True,
                                   stdout=subprocess.PIPE, text=True).stdout
 
-        run("as", "-mcpu=32", "-o", "sv.o", str(SRC))
+        run("as", "-mcpu=32", "-I", ROOT.parent, "-o", "sv.o", str(SRC))
         run("ld", "-nostdlib", "-T", "sv.ld", "-o", "sv.out", "sv.o")
         run("objcopy", "-O", "binary", "-j", ".text", "sv.out", "sv.bin")
         blob = (td / "sv.bin").read_bytes()
         symbols = {name: int(addr, 16) for addr, name in re.findall(
             r"^(\w+) [tT] (\w+)$", run("nm", "-n", "sv.out"), re.M)}
-        listing = run("objdump", "-d", "sv.out")
+        listing = run("objdump", "-dz", "sv.out")
     # COFF objdump can render absolute branch targets as PC-relative.
     listing = re.sub(r"^(\s*[0-9a-f]+:\s+(6[02][0-9a-f]{6})\s+(?:call|br)) .*$",
                      lambda m: f"{m[1]} 0x{int(m[2], 16) & 0xffffff:x}", listing, flags=re.M)
-    meta = {"source_sha256": digest(SRC.read_bytes()), "blob_sha256": digest(blob),
+    meta = {"source_sha256": source_digest(), "blob_sha256": digest(blob),
             "base": BASE, "symbols": symbols}
     BUILD.mkdir(exist_ok=True)
     (BUILD / "signed_voltage.bin").write_bytes(blob)
@@ -105,7 +110,7 @@ def main():
         assembler = shutil.which(prefix + "as")
         require(assembler, f"cannot find {prefix}as; specify --prefix or --use-cache")
         blob, meta = compile_patch(str(Path(assembler).absolute())[:-2])
-    require(meta["source_sha256"] == digest(SRC.read_bytes()) and meta["blob_sha256"] == digest(blob),
+    require(meta["source_sha256"] == source_digest() and meta["blob_sha256"] == digest(blob),
             "stale or damaged assembly cache; rebuild without --use-cache")
     syms = meta["symbols"]
     start, vt, end = (syms[s] for s in ("sv_start", "vtab", "sv_end"))
@@ -125,7 +130,8 @@ def main():
 
     # Six-word model entries, rating pointer at +4; Vmax is rating[6] on B.
     models = [ram(ram(0x8803F7 + 6 * i + 4) + 6) for i in range(8)]
-    pairs = dict(zip(code[vt - BASE::2], code[vt - BASE + 1::2], strict=True))
+    menu = syms["vl_menu"]
+    pairs = dict(zip(code[vt - BASE:menu - BASE:2], code[vt - BASE + 1:menu - BASE:2], strict=True))
     require(set(pairs) == set(models) and len(pairs) == 4, "vtab does not cover the B model table")
     for pos, neg in pairs.items():
         # All four stock maxima have nonzero fractions in TI single format.
@@ -145,12 +151,24 @@ def main():
              **{k: (CALL | 0x77CD, "sv_trigger") for k in TRIGGERS}}
     hooks[0x6209] = (0x08402101, "sv_save_record")
     hooks[0x61C6] = (0x08211B1F, "sv_recall_idle")
+    panel_calls = {0x0818: (0x08600000, "vl_reset"),
+                   0x487C: (0x1420061E, "vl_arrow"), 0x4884: (0x1420061E, "vl_arrow"),
+                   0x6097: (0x14410301, "vl_knob"), 0x60A4: (0x14410301, "vl_knob")}
+    hooks.update(panel_calls)
+    hooks[0x4B0A] = (0x1020065E, "vl_annunciators")
     for addr, (old, name) in sorted(hooks.items()):
         require(words[addr] == old and BASE <= syms[name] < vt, f"bad hook {addr:04X}: {name}")
-        opcode = 0x60000000 if addr == 0x6209 else CALL if addr in TRIGGERS or addr == 0x61C6 else 0
+        opcode = (0x60000000 if addr in (0x6209, 0x4B0A) else CALL
+                  if addr in TRIGGERS or addr == 0x61C6 or addr in panel_calls else 0)
         new[addr] = opcode | syms[name]
         edits.add(addr)
         log.append(f"{addr:04X}  {old:08X} -> {new[addr]:08X}  {name}")
+    for addr, old, updated, what in [(0x339E, 0x32CB, menu, "Protect menu list"),
+                                     (ci[0x881D67], 0x8832FF, 0x8832F7, "heap limit")]:
+        require(words[addr] == old, f"wrong {what} at {addr:04X}")
+        edits.add(addr)
+        new[addr] = updated
+        log.append(f"{addr:04X}  {old:08X} -> {updated:08X}  {what}")
     for dst, old, updated in [(0x8806D2, "A.01.04", "A.02.04"), (0x8806DF, "B01 B01", "A02 A04")]:
         require(all(ram(dst + i) == ord(c) for i, c in enumerate(old + "\0")), f"missing {old}")
         for i, (a, b) in enumerate(zip(old, updated, strict=True)):

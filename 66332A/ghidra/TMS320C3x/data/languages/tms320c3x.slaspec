@@ -435,8 +435,10 @@ with : phase=1 {
 :STII dint, memEA is cls=0 & opc6=0x2b & dint & memEA { memEA = dint; interlocked_store(); }
 :IACK memEA is cls=0 & opc6=0x36 & memEA { interrupt_acknowledge(memEA); }
 
-:LDF^lc srcFlt, dflt is top4=4 & lc & srcFlt & dflt { if (!lc) goto inst_next; dflt = srcFlt; }
-:LDI^lc srcInt, dint is top4=5 & lc & srcInt & dint { if (!lc) goto inst_next; dint = srcInt; }
+# A false conditional load skips only the assignment. A branch to inst_next
+# here would escape the parent instruction's inline delay-slot p-code.
+:LDF^lc srcFlt, dflt is top4=4 & lc & srcFlt & dflt { if (!lc) goto <done>; dflt = srcFlt; <done> }
+:LDI^lc srcInt, dint is top4=5 & lc & srcInt & dint { if (!lc) goto <done>; dint = srcInt; <done> }
 
 :ADDC3 s2i, s1i, dint is cls=1 & opc6=0x0 & s1i & s2i & dint { addOp(dint, s1i, s2i, C); }
 :ADDF3 s2f, s1f, dflt is cls=1 & opc6=0x1 & s1f & s2f & dflt { local r:8 = ti_addf(s1f, s2f); dflt = r; fflags(r); }

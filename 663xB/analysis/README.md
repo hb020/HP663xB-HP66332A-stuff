@@ -10,7 +10,7 @@ from [663xB-A.01.04.BIN](../663xB-A.01.04.BIN), not from the 66332A image.
 | Image | SHA-256 |
 |---|---|
 | Stock A.01.04 | `eefbbe4ecf28d7a29a3163ecee0d6e9eb8c7fc9f5c9f36582c762cecadb52c10` |
-| Patched A.02.04 | `e7084ed55f93ebf4d8d124d9cac74b37b70950a58d2f3aea3f245d78dcfe3ca0` |
+| Patched A.02.04 | `d382430cd15e27751b4f40ce709eebd11005512db12deb1a472ce75cda18e21d` |
 
 ## What changes
 
@@ -23,7 +23,9 @@ from [663xB-A.01.04.BIN](../663xB-A.01.04.BIN), not from the 66332A image.
 | Front-panel voltage | The voltage getter supplies the signed setpoint and negative minimum to the editor so knob/arrow steps can cross zero. The initial minimum stays zero until the getter has run. |
 | Scalar voltage and current readback (SCPI and front-panel meter) | DC changes sign in **applied** REV, not when REV is merely requested. MAX/MIN and HIGH/LOW exchange sources before negation. Errors and no-data sentinels are preserved. |
 
-Without Option 760 the setters and queries delegate to their stock B handlers.
+With or without Option 760, the Protect menu offers [front-panel voltage limits](../../README.md#front-panel-voltage-limits). These affect only the VOLT keypad, arrows and knob; they do not trip protection or restrict remote programming.
+
+Without Option 760 the SCPI voltage setters and queries delegate to their stock B handlers.
 The extra option probe is not timing-neutral. The 6632B/6633B/6634B do not
 support buffered `FETC:VOLT?` or `FETC:CURR?`; the 66332A acquisition-tag change does not
 apply here. RMS, arrays, current settings, the `CC+`/`CC-` status bits, OVP,
@@ -82,10 +84,17 @@ and [complete hook/diff log](../patch/build/patch_log.txt).
 - Startup applies 301 `.cinit` records at `0xB8B9..0xC57A` (including
   terminator) and copies `0xD2C9..0xD448` to `0x87FE00`. The 66332A base
   `0xD400` would overwrite that RAM-code source. There are also nonzero data
-  **after** it. The patch occupies 341 words at `0xE300..0xE454` in the
-  zero-filled tail starting at `0xE2C7`. Of the 376 changed words, 340 are
-  in that region (one assembled word is zero), 31 are hooks and 5 are revision
-  characters. No other word changes.
+  **after** it. The patch occupies 569 words at `0xE300..0xE538` in the
+  zero-filled tail starting at `0xE2C7`. Of the 609 changed words, 565 are
+  in that region; the other 44 are the splices, menu pointer, heap ceiling
+  and revision characters listed in the build log.
+- The Protect list pointer is at `0x339E`. The VOLT object is at `0x881B5F`;
+  the two editor hooks (`0x487C`, `0x4884`) and two knob hooks (`0x6097`,
+  `0x60A4`) see the request before the stock directional clamp. The display
+  hook (`0x4B0A`) overlays `0x100` without changing the protection word at
+  `0x880622`. The common reset hook is at `0x0818`; recall checks the window
+  at the existing `0x61C6` hook. The heap ceiling initializer at `0xC205`
+  reserves the same [eight RAM words](../../OUTPUT_HANDLING.md#front-panel-voltage-window) as on the A.
 - The COMP reply is initialized in RAM (`0x8806DF`) from `0xBEA8`;
   the stock reply was `B01 B01`. The native COMP handler at `0x0AC0`
   follows `0x8800FA` to the new string. The normal revision is a separate
@@ -120,9 +129,9 @@ Override `GHIDRA_HEADLESS` if Ghidra is not installed through Homebrew.
 
 | Offline check | Result |
 |---|---|
-| [Ghidra disassembly and hook check](../patch/verify/results/verify_disasm_A0204.txt) | All 31 hook destinations correct, version strings correct, patch paths stack-balanced. |
-| [Comparison with GNU objdump and the image](../patch/verify/results/compare_listing_A0204.txt) | 333 instructions and 8 voltage-table words; 0 mismatches. |
-| [Ghidra execution](../patch/verify/results/emulate_A0204.txt) | 203 checks passed, 0 failed, no memory faults. Includes scalar current readback in NORM and REV, the current meter object pointers, complete save records for all four immediate/staged sign combinations, idle recall and re-save, and marked-slot recall without the option. |
+| [Ghidra disassembly and hook check](../patch/verify/results/verify_disasm_A0204.txt) | Hook destinations, Protect list, heap ceiling, version strings and patch stack checks passed. |
+| [Comparison with GNU objdump and the image](../patch/verify/results/compare_listing_A0204.txt) | 522 instructions and 47 voltage-table/menu data words; 0 mismatches. |
+| [Ghidra execution](../patch/verify/results/emulate_A0204.txt) | 256 checks passed, 0 failed, no memory faults. Covers signed programming and measurements, save/recall, panel editing with and without the option, reset, and flash expiry across tick wrap. |
 
 Emulation runs the real B range check, setters, trigger routine, save and
 recall-copy routines, and interrupt restore. The serial status transaction,

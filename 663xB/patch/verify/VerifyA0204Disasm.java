@@ -31,7 +31,9 @@ public class VerifyA0204Disasm extends GhidraScript {
         "sv_imeas_dc", "sv_imeas_max", "sv_imeas_min", "sv_imeas_high", "sv_imeas_low", "sv_meas_common",
         "sv_mtr_dc", "sv_mtr_max", "sv_mtr_min", "sv_mtr_high", "sv_mtr_low", "sv_mtr_common",
         "sv_fp_get", "sv_fp_set", "sv_apply", "sv_pval", "sv_vset_signed", "sv_minptr",
-        "sv_save_record", "sv_recall_idle"};
+        "sv_save_record", "sv_recall_idle", "sv_fp_program", "vl_reset", "vl_recall", "vl_clear",
+        "vl_bounds", "vl_get_lo", "vl_get_hi", "vl_kind", "vl_enter_volt", "vl_set_lo", "vl_set_hi",
+        "vl_adjust", "vl_knob", "vl_arrow", "vl_annunciators"};
     private static final Set<String> CALLEE_SAVED = Set.of(
         "R4", "R5", "R6", "R7", "AR3", "AR4", "AR5", "AR6", "AR7", "DP");
 
@@ -155,11 +157,13 @@ public class VerifyA0204Disasm extends GhidraScript {
             println(String.format("G %06x  %08x  %s", a, raw, i == null ? "???" : i.toString()));
         }
         for (long a = vtab; a < end; a++) {
-            println(String.format("G %06x  %08x  .word (vtab)", a, currentProgram.getMemory().getInt(word(a))));
+            println(String.format("G %06x  %08x  .word (%s)", a, currentProgram.getMemory().getInt(word(a)),
+                a < sym.get("vl_menu") ? "vtab" : "menu"));
         }
         for (String r : ROUTINES) checkRoutine(r);
 
         Object[][] dataHooks = {
+            {0x339EL, "vl_menu"},
             {0x1DA1L, "sv_volt_set"}, {0x1DA4L, "sv_volt_q"}, {0x1D83L, "sv_vtrig_set"}, {0x1D86L, "sv_vtrig_q"},
             {0x20DFL, "sv_meas_dc"}, {0x20A3L, "sv_meas_max"}, {0x2094L, "sv_meas_min"},
             {0x20C1L, "sv_meas_high"}, {0x20B2L, "sv_meas_low"},
@@ -185,6 +189,14 @@ public class VerifyA0204Disasm extends GhidraScript {
             println(String.format("HOOK %04x : %s %s", a, i, ok ? "-> sv_trigger OK" : "WRONG"));
         }
         StringBuilder ver = new StringBuilder(), comp = new StringBuilder();
+        if (currentProgram.getMemory().getInt(word(0xc205)) != 0x8832f7) fail("reserved panel RAM");
+        for (var entry : new TreeMap<>(Map.of(0x0818, "vl_reset", 0x487c, "vl_arrow", 0x4884, "vl_arrow",
+            0x6097, "vl_knob", 0x60a4, "vl_knob", 0x4b0a, "vl_annunciators")).entrySet()) {
+            int addr = entry.getKey(), opcode = addr == 0x4b0a ? 0x60000000 : 0x62000000;
+            if (currentProgram.getMemory().getInt(word(addr)) != (opcode | sym.get(entry.getValue())))
+                fail("wrong panel splice at " + Integer.toHexString(addr));
+            println(String.format("HOOK %04x : %s -> %s", addr, decode(addr), entry.getValue()));
+        }
         if (currentProgram.getMemory().getInt(word(0x6209)) != (0x60000000 | sym.get("sv_save_record")) ||
             currentProgram.getMemory().getInt(word(0x61C6)) != (0x62000000 | sym.get("sv_recall_idle")))
             fail("saved-state hooks");

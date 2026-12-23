@@ -8,7 +8,7 @@ Inputs:
 
 Every word in [base, sv_end) must appear in both listings with the same raw value as the image.
 Instructions must agree after normalisation (case, register aliases R0E->r0, '#' prefixes, number
-radix, objdump <symbol> annotations).  Words in vtab are data: only the raw value is compared.
+radix, objdump <symbol> annotations).  The Vmax table and menu are data: only the raw value is compared.
 Exit status 0 when everything agrees.
 """
 import argparse
@@ -89,7 +89,7 @@ def main():
 
     for e in errors:
         print("MISMATCH", e)
-    print(f"instructions compared: {insns}, data words (vtab): {data}, mismatches: {len(errors)}")
+    print(f"instructions compared: {insns}, data words (vtab and menu): {data}, mismatches: {len(errors)}")
     print("RESULT", "PASS" if not errors else "FAIL")
     return 0 if not errors else 1
 

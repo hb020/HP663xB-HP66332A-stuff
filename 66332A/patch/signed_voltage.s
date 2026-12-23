@@ -413,6 +413,9 @@ fg_present:
 
 ; int sv_fp_set(float v)        keypad Enter, arrows, knob (FUN_488A, FUN_5FCB)
 sv_fp_set:
+        ldi     @ACTIVE,r0
+        bne     vl_enter_volt
+sv_fp_program:
         call    OPT760_PRESENT
         cmpi    0,r0
         bne     sv_apply                ; same frame shape: f(float v)
@@ -569,12 +572,31 @@ sv_recall_idle:
         call    IRQ_LEAVE
         subi    1,sp
 ri_done:
+        ldi     @ACTIVE,r1
+        beq     ri_resume
+        call    vl_recall
+ri_resume:
         ldi     @OUTSTATE,r1            ; displaced instruction
         rets
+
+vl_reset:
+        call    vl_clear
+        ldi     @0x421,r0
+        rets
+
+        .set    TICKS,0x1d36
+        .set    ANN_LAST,0x62b
+        .set    EDIT,0x5eb
+        .set    ENTER_RET,0x48a5
+        .set    PROT_LEV,0x3325
+        .set    PROT_STAT,0x3329
+        .set    VOLT_FMT,0xc5fa
+        .include "panel_limits.inc"
 
 ; {+Vmax, -Vmax} pairs in TMS320C3x single precision; checked by build_a0203.py
 vtab:
         .word   0x0423cccd, 0x04dc3333  ;  20.475 / -20.475  66312A/66332A/66308
         .word   0x0375b22d, 0x038a4dd3  ;  15.356 / -15.356  66311
         .word   0x0323ced9, 0x03dc3127  ;  10.238 / -10.238  6611
+        .include "panel_menu.inc"
 sv_end:

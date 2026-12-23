@@ -30,7 +30,9 @@ public class VerifyA0203Disasm extends GhidraScript {
         "sv_meas_dc", "sv_meas_max", "sv_meas_min", "sv_meas_high", "sv_meas_low", "sv_meas_common",
         "sv_mtr_dc", "sv_mtr_max", "sv_mtr_min", "sv_mtr_high", "sv_mtr_low", "sv_mtr_common",
         "sv_fp_get", "sv_fp_set", "sv_apply", "sv_pval", "sv_vset_signed", "sv_minptr",
-        "sv_save_record", "sv_recall_idle", "sv_acq_open", "sv_relay_applied"};
+        "sv_save_record", "sv_recall_idle", "sv_acq_open", "sv_relay_applied", "sv_fp_program",
+        "vl_reset", "vl_recall", "vl_clear", "vl_bounds", "vl_get_lo", "vl_get_hi", "vl_kind",
+        "vl_enter_volt", "vl_set_lo", "vl_set_hi", "vl_adjust", "vl_knob", "vl_arrow", "vl_annunciators"};
     private static final Set<String> CALLEE_SAVED = Set.of(
         "R4", "R5", "R6", "R7", "AR3", "AR4", "AR5", "AR6", "AR7", "DP");
 
@@ -155,11 +157,13 @@ public class VerifyA0203Disasm extends GhidraScript {
             println(String.format("G %06x  %08x  %s", a, raw, i == null ? "???" : i.toString()));
         }
         for (long a = vtab; a < end; a++) {
-            println(String.format("G %06x  %08x  .word (vtab)", a, currentProgram.getMemory().getInt(word(a))));
+            println(String.format("G %06x  %08x  .word (%s)", a, currentProgram.getMemory().getInt(word(a)),
+                a < sym.get("vl_menu") ? "vtab" : "menu"));
         }
         for (String r : ROUTINES) checkRoutine(r);
 
         Object[][] dataHooks = {
+            {0x3400L, "vl_menu"},
             {0x1DADL, "sv_volt_set"}, {0x1DB0L, "sv_volt_q"}, {0x1D8FL, "sv_vtrig_set"}, {0x1D92L, "sv_vtrig_q"},
             {0xBF97L, "sv_fp_get"}, {0xBF98L, "sv_fp_set"},
             {0xBC9AL, "sv_mtr_dc"}, {0xBCA4L, "sv_mtr_max"}, {0xBCAEL, "sv_mtr_min"},
@@ -181,6 +185,9 @@ public class VerifyA0203Disasm extends GhidraScript {
             println(String.format("HOOK %04x : %s %s", a, i, ok ? "-> sv_trigger OK" : "WRONG"));
         }
         Map<Integer, String> splices = Map.ofEntries(Map.entry(0x5398, "sv_meas_dc"),
+            Map.entry(0x0813, "vl_reset"), Map.entry(0x4b5c, "vl_annunciators"),
+            Map.entry(0x48ce, "vl_arrow"), Map.entry(0x48d6, "vl_arrow"),
+            Map.entry(0x602d, "vl_knob"), Map.entry(0x603a, "vl_knob"),
             Map.entry(0x543C, "sv_meas_max"), Map.entry(0x5465, "sv_meas_min"),
             Map.entry(0x53EA, "sv_meas_high"), Map.entry(0x5413, "sv_meas_low"),
             Map.entry(0x52A0, "sv_meas_dc"), Map.entry(0x5344, "sv_meas_max"),
@@ -190,12 +197,14 @@ public class VerifyA0203Disasm extends GhidraScript {
             Map.entry(0x5613, "sv_acq_open"), Map.entry(0x5D5E, "sv_relay_applied"));
         for (var entry : new TreeMap<>(splices).entrySet()) {
             int a = entry.getKey();
-            int opcode = Set.of(0x6159, 0x5613, 0x5D5E).contains(a) ? 0x62000000 : 0x60000000;
+            int opcode = Set.of(0x6159, 0x5613, 0x5D5E, 0x0813, 0x48ce, 0x48d6, 0x602d, 0x603a)
+                .contains(a) ? 0x62000000 : 0x60000000;
             if (currentProgram.getMemory().getInt(word(a)) != (opcode | sym.get(entry.getValue())))
                 fail("wrong splice at " + Integer.toHexString(a));
             println(String.format("HOOK %04x : %s -> %s", a, decode(a), entry.getValue()));
         }
         if (currentProgram.getMemory().getInt(word(0xBE97)) != 0) fail("reclaimed DC statistic cell");
+        if (currentProgram.getMemory().getInt(word(0xc191)) != 0x8832f7) fail("reserved panel RAM");
         StringBuilder ver = new StringBuilder(), comp = new StringBuilder();
         for (int k = 0; k < 7; k++) {
             ver.append((char) currentProgram.getMemory().getInt(word(0xBE2B + k)));

@@ -348,10 +348,10 @@ This was implemented as a proof-of-concept firmware revision **A.02.03**:
 
 | File | Content |
 |---|---|
-| [patch/signed_voltage.s](66332A/patch/signed_voltage.s) | Annotated TMS320C3x source: 352 words at `0xD400..0xD55F` in the erased ROM tail |
+| [patch/signed_voltage.s](66332A/patch/signed_voltage.s) | Model-specific source plus the shared panel includes: 580 words at `0xD400..0xD643` |
 | [patch/build_a0203.py](66332A/patch/build_a0203.py) | Assembles, checks and splices; writes the image and [patch_log.txt](66332A/patch/build/patch_log.txt) |
 | [patch/build/](66332A/patch/build) | `signed_voltage.bin` (cached code blob), `signed_voltage.lst` (objdump listing), `symbols.json`, `patch_log.txt` |
-| [66332A-A.02.03.BIN](66332A/66332A-A.02.03.BIN) | Patched image, SHA-256 `9a28c8c782c269d6c49abe70abbdccd6154f3aa43b029d692671ad87f954785c` |
+| [66332A-A.02.03.BIN](66332A/66332A-A.02.03.BIN) | Patched image, SHA-256 `b3a0c2c5c08ea776cf616d1c1e2448774635f5c50ec90aa7537a307e4891dbc2` |
 | [patch/verify/](66332A/patch/verify) | Ghidra disassembly verifier, Ghidra emulation harness, listing cross-check, [saved results](66332A/patch/verify/results) |
 
 **The image has not been programmed into a device or run on an instrument.** The evidence below is static analysis plus Ghidra p-code emulation of the patched routines. The original `66332A-A.01.03.BIN` is unchanged (SHA-256 `187d6ec1…fc82f`).
@@ -420,6 +420,9 @@ Each splice is one ROM word and the builder asserts its old value. The [generate
 | Initialize the reclaimed RAM word as the NORM tag | `BE97` |
 | Save snapshot / finish idle recall | `619C`, `6159` |
 | Front-panel voltage editor | `BF97`, `BF98` |
+| Protect list / heap ceiling / common reset | `3400`, `C191`, `0813` |
+| User-window checks before stock arrow / knob clamps | `48CE`, `48D6` / `602D`, `603A` |
+| Final annunciator OR (display only) | `4B5C` |
 | Front-panel meter getters, V (DC, MAX, MIN, HIGH, LOW) | `BC9A`, `BCA4`, `BCAE`, `BCB8`, `BCC2` |
 | Front-panel meter getters, I (DC, MAX, MIN, HIGH, LOW) | `BC9B`, `BC9F`, `BCA9`, `BCB3`, `BCBD` |
 | Revision strings | `BE2E`, `C546..C54C` |
@@ -431,7 +434,28 @@ Notes on the hooks:
 - The **front-panel object** is `{getter, setter, *min, *max}`:
   - The knob handler [`FUN_5FCB`](66332A/analysis/firmware.asm#L25397) calls the getter at `0x6011` **before** it reads `*+AR4(2)` (the min pointer) at `0x602A`, clamps, and calls the setter at `0x6041`.
   - This is why `sv_fp_get` rewrites the min pointer to `&−Vmax` on every call.
-  - The keypad handler [`FUN_488A`](66332A/analysis/firmware.asm#L19138) uses the same limits for in-field arrow steps. Its Enter path calls the setter directly, so `sv_apply`'s own range check decides.
+  - The keypad handler [`FUN_488A`](66332A/analysis/firmware.asm#L19138) uses those physical bounds for in-field arrow steps. Enter goes to the panel setter; only that setter applies the user window before invoking the ordinary voltage programmer.
+
+### Front-panel voltage window
+
+See [usage and reset/recall behavior](README.md#front-panel-voltage-limits). The two new [menu descriptors](panel_menu.inc) use the VOLT formatter and its model mask, not the relay-option gate. The Protect key's list is still null-terminated; its two original entries are first. The original VOLT object is not shared by the calibration items. The [step hooks](panel_limits.inc) identify the actual getter before changing a value; other numeric editors keep their stock bounds.
+
+The eight reserved words are `0x8832F8` (active bits: LO=1, HI=2), `F9/FA` (user LO/HI), `FB` (physical minimum for the limit editors), `FC/FD` (flash start tick and active flag), and two spare words. Raw DSP floats plus separate active bits preserve small limits without a subtract/add round trip through `Vmax`; integer zero in RAM is **not** DSP floating-point zero.
+
+```c
+model_lo = option760 ? -Vmax : 0;
+lo = active_lo ? max(user_lo, model_lo) : model_lo;
+hi = active_hi ? max(user_hi, model_lo) : Vmax;
+// VOLT step with a window; for Enter, use the request as both old and requested.
+v = old < lo ? lo : old > hi ? hi : clamp(requested, lo, hi);
+// LO and HI editors use [model_lo, hi] and [lo, Vmax] respectively.
+```
+
+The display task's ordinary refresh ORs `0x100` into the composed word for 1,000 RTOS ticks after the last clamp. The stock protection-delay path at `5BB2..5BB5` scales seconds by 1,000 for the same RTOS. Unsigned tick subtraction handles wraparound. No display I/O runs in an ISR, and the real protection word (`0x8805EF`) is never overwritten by the patch.
+
+The reset vector runs the stock full RAM test before `.cinit`, leaving the active and flash flags zero. There are no stock initializers or direct variable references in the reserved span: the only literal pointers into it are the RAM-test end (unchanged) and heap ceiling (lowered by eight). The stock startup tables allocate nine task stacks (2,400 words), their descriptors/headers (144), the initial stack (300), one queue and its buffer (33), and semaphore/event/timer tables (91). After heap header overhead this leaves approximately 1,778 words on A and 1,719 on B. This is a startup estimate, not a measured runtime high-water mark.
+
+The front-panel `*RST` object (`0x880080`), SCPI reset and language switch all reach the common reset. Recall checks the restored signed immediate voltage after the 16-word copy; a staged trigger voltage does not participate.
 
 ### Patch routines (C reconstruction of `signed_voltage.s`)
 
@@ -459,7 +483,7 @@ int sv_apply(float v)                           /* SCPI VOLT and front-panel set
 }
 
 int sv_volt_set(Param *p)          { if (ABSENT()) return FUN_667A(p);  return sv_apply(sv_pval(p)); }
-int sv_fp_set(float v)             { if (ABSENT()) return FUN_6799(v);  return sv_apply(v); }
+int sv_fp_set(float v)             { if (active_limits) v = panel_clamp(v); return ABSENT() ? FUN_6799(v) : sv_apply(v); }
 
 int sv_volt_q(Param *p, float *out)
 {
@@ -560,7 +584,7 @@ TIC4X_PREFIX="$PWD/tools/tic4x-coff-binutils-2.43.1/bin/tic4x-coff-" python3 pat
 python3 patch/build_a0203.py --use-cache    # no toolchain: reuse patch/build/signed_voltage.bin
 ```
 
-When changing `signed_voltage.s`:
+When changing `signed_voltage.s` or either shared `panel_*.inc`:
 1. Rebuild with the toolchain; `--use-cache` refuses a stale blob.
 2. Rerun all three verifiers (see [Verification](#verification)).
 3. Update the expected SHA, the hook table and the quoted outputs in this file.
@@ -616,7 +640,7 @@ The saved outputs are in [patch/verify/results](66332A/patch/verify/results). Wi
 2. **Independent decoding cross-check** ([compare_listing.py](66332A/patch/verify/compare_listing.py)). Ghidra's decoding and GNU objdump's agree word for word, and every raw word equals the image:
 
    ```text
-   instructions compared: 346, data words (vtab): 6, mismatches: 0
+   instructions compared: 535, data words (vtab and menu): 45, mismatches: 0
    RESULT PASS
    ```
 3. **Emulation** ([EmulateA0203.java](66332A/patch/verify/EmulateA0203.java), [result](66332A/patch/verify/results/emulate_A0203.txt)).
@@ -625,7 +649,7 @@ The saved outputs are in [patch/verify/results](66332A/patch/verify/results). Wi
 
    *Machine state:* RAM is seeded from all 304 `.cinit` records, plus runtime values for `Vmax`, `VSET` and the other runtime words. Every CPU register is zeroed first. Any uninitialized read counts as a failure.
 
-   *Stubs:* the option probe, interrupt-mask entry, event posters, acquisition wait and aggregate, meter getters and state I/O. Tests enter the native scalar handlers and the native save and recall-copy routines; they do not simulate ADC samples or the EEPROM bus.
+   *Stubs:* the option probe, interrupt-mask entry, event posters, acquisition wait and aggregate, meter getters and state I/O. The panel tests run the stock numeric editor and knob handler; they model its integer divide/remainder helpers and stub the display formatter. They do not simulate ADC samples, physical keys, the display bus or EEPROM.
 
    *Checked after every call:*
    - `R0`, `*out`, and a full RAM diff against the expected changes;
@@ -635,22 +659,23 @@ The saved outputs are in [patch/verify/results](66332A/patch/verify/results). Wi
 
    *Register initialization:* every base register is zeroed in `reset()`, because register offset `0x105` (`LV`) and the upper half of `R0E` are otherwise read uninitialized.
 
-   *Emulator correction:* Ghidra's `CALL` pushes the return address in byte units, so the harness converts it to the word address the C32 pushes. This is the `return-address corrections` line in the output.
+   *Emulator corrections:* Ghidra's `CALL` pushes the return address in byte units, so the harness converts it to the word address the C32 pushes. This is the `return-address corrections` line in the output. Use the supplied C3x processor module: its conditional loads skip the assignment, not the remaining delay slots of the enclosing branch. The stock numeric editor uses these instructions when clamping arrow steps.
 
    The [per-case results](66332A/patch/verify/results/emulate_A0203.txt) include stable NORM and REV fetches after reversal, mixed rejection even after switching back, and recovery on the next stable sweep. The five current scalar handlers are checked in NORM (unchanged result), in REV (negated and mirrored) and for a mixed sweep (error 603), and the current meter objects are checked to point at the patched getters. For each of the four immediate/staged polarity pairs the harness compares all 16 saved words, recalls the record, checks idle flags and `VOLT:TRIG?`, and saves it again. It also checks marked records without the option.
 
    ```text
-   INFO return-address corrections (CALL pushes inst_next in byte units): 576
+   INFO return-address corrections (CALL pushes inst_next in byte units): 1267
    INFO memory faults: none
-   RESULT PASS (200 passed, 0 failed)
+   RESULT PASS (253 passed, 0 failed)
    ```
-4. **Image diff:** 391 changed words: 352 at `0xD400..0xD55F`, plus the 39 splice, data and revision words in the [build log](66332A/patch/build/patch_log.txt). The stock image is unchanged.
+   The [shared panel cases](66332A/patch/verify/PanelLimitChecks.java) exercise both option states: menu availability, ordered limits, Enter, arrows and knob detents inside and outside the window, the exact-bound/no-flash case, tick wrap and preservation of genuine protection. They also exercise the front-panel reset descriptor, signed recall, unrestricted SCPI `VOLT`, and the ordinary no-limit range error.
+4. **Image diff:** 627 changed words: 580 at `0xD400..0xD643`, plus the 47 splice, data and revision words in the [build log](66332A/patch/build/patch_log.txt). The stock image is unchanged.
 
 ### Limitations and open points
 
 - **No hardware execution.** The emulation stubs the probe, the event posting, the RTOS scheduler and the measurement hardware. It does not run:
   - the sequencer task and the relay timing;
-  - the front-panel knob and keypad handlers. Their getter-before-limits order was traced statically.
+  - the physical keypad scan, encoder, or display transport.
 - **Sense wiring is assumed.** The reading negation is presentation only: it assumes Option 760 reverses the output and sense paths together, so the internal ADC still sees a positive voltage. Check this with a DMM on the output terminals.
 - **Front-panel display not checked.** Display width with a leading `-` (for example `-20.475`) and keypad sign entry are untested.
 - **Min pointer at boot.** It keeps its `.cinit` value (0 V) until the `VOLT` getter has run once with the option present. Until then, an in-field arrow step is clamped at 0 V, the A.01.03 behaviour.
@@ -675,6 +700,7 @@ Follow the [programming workflow](ROM_PATCHING.md#assembly-and-patching-workflow
    5. `VOLT:TRIG -3; :INIT; *TRG` → −3 V.
    6. Turn the knob through zero.
    7. Repeat with remote sense connected.
+5. **Panel limits, with output disabled first:** check that `VLIM:LO -20.000` fits the display; check LO/HI ordering and both editor directions. Confirm bit `0x100` really is `Prot`, that exceeding a bound flashes for about a second, and that expiry never hides an existing protection indication. Repeat with no relay board using positive limits.
 
 ## Limits
 

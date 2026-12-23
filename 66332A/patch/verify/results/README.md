@@ -8,9 +8,9 @@ These files are the output of the verification run documented in [OUTPUT_HANDLIN
 
 | File | Content |
 |---|---|
-| `verify_disasm_A0203.txt` | Ghidra's disassembly of the patch code only (`0xD400..0xD55F`), the per-routine stack and register check, the hook pointer check and the new version strings. |
-| `emulate_A0203.txt` | One PASS/FAIL line per emulated behaviour check, ending in `RESULT PASS`. |
+| `verify_disasm_A0203.txt` | Ghidra's listing of the patch (`0xD400..0xD643`), including the Vmax table and Protect menu data, the per-routine stack and register check, splice and heap checks, and the version strings. |
+| `emulate_A0203.txt` | 253 passing checks, including the VOLT editor, knob, reset/recall and annunciator with and without Option 760. |
 
 Both files contain only output about the added patch code; they contain no stock ROM code or text.
 
-After changing `signed_voltage.s`, rerun the verifiers, review the differences against these files, and then replace them. See "When changing `signed_voltage.s`" in [OUTPUT_HANDLING.md](../../../../OUTPUT_HANDLING.md#building).
+After changing `signed_voltage.s` or either shared `panel_*.inc`, rerun the verifiers, review the differences against these files, and then replace them. See the [build instructions](../../../../OUTPUT_HANDLING.md#building).

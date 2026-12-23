@@ -171,9 +171,9 @@ PASS new stable sweep replaces mixed sweep
 PASS front-panel get REV -> -5, min pointer -> -Vmax in ROM
 PASS front-panel get NORM -> +5
 PASS front-panel get, Vmax not in vtab -> min pointer 0x881B20 (0 V)
-PASS model Vmax 10.23799991607666 -> min pointer d55f = -10.23799991607666
-PASS model Vmax 15.355999946594238 -> min pointer d55d = -15.355999946594238
-PASS model Vmax 20.475000381469727 -> min pointer d55b = -20.475000381469727
+PASS model Vmax 10.23799991607666 -> min pointer d61c = -10.23799991607666
+PASS model Vmax 15.355999946594238 -> min pointer d61a = -15.355999946594238
+PASS model Vmax 20.475000381469727 -> min pointer d618 = -20.475000381469727
 PASS front-panel set -5 -> REV, VSET 5
 PASS front-panel set -21 -> -31, nothing changed
 PASS front-panel step +0.1 -> -0.1: REV, VSET/VTRIG stay 0.1
@@ -198,6 +198,59 @@ PASS save complete record 1/1
 PASS recall idle 1/1
 PASS recalled VOLT:TRIG? 1/1
 PASS re-save idle sign 1/1
-INFO return-address corrections (CALL pushes inst_next in byte units): 576
+PASS VLIM option=0: Protect list and availability
+PASS VLIM option=0: default lower bound
+PASS VLIM option=0: signed/unsigned limit entry
+PASS VLIM option=0: setting window does not program output
+PASS VLIM option=0: Enter clamps displayed and programmed voltage
+PASS VLIM option=0: overlay through tick 999
+PASS VLIM option=0: expiry at tick 1000 across wrap
+PASS VLIM option=0: real protection preserved on flash expiry
+PASS VLIM option=0: editor arrow blocked 1
+PASS VLIM option=0: editor arrow snaps from outside 1
+PASS VLIM option=0: editor arrow blocked 2
+PASS VLIM option=0: editor arrow snaps from outside 2
+PASS VLIM option=0: in-range arrow advances without flash
+PASS VLIM option=0: knob lands exactly on HI without flashing
+PASS VLIM option=0: knob blocked 1
+PASS VLIM option=0: knob snaps without overshooting 1
+PASS VLIM option=0: knob blocked -1
+PASS VLIM option=0: knob snaps without overshooting -1
+PASS VLIM option=0: HI cannot cross LO
+PASS VLIM option=0: LO cannot cross HI
+PASS VLIM option=0: in-window recall keeps both limits
+PASS VLIM option=0: recall interprets the restored polarity only with the option
+PASS VLIM option=0: SCPI VOLT unrestricted
+PASS VLIM option=0: outside recall clears window, not voltage
+PASS VLIM option=0: reset clears limits and flash
+PASS VLIM option=0: default over-model Enter remains an error
+PASS VLIM option=1: Protect list and availability
+PASS VLIM option=1: default lower bound
+PASS VLIM option=1: signed/unsigned limit entry
+PASS VLIM option=1: lower clamp programs signed REV
+PASS VLIM option=1: setting window does not program output
+PASS VLIM option=1: Enter clamps displayed and programmed voltage
+PASS VLIM option=1: overlay through tick 999
+PASS VLIM option=1: expiry at tick 1000 across wrap
+PASS VLIM option=1: real protection preserved on flash expiry
+PASS VLIM option=1: editor arrow blocked 1
+PASS VLIM option=1: editor arrow snaps from outside 1
+PASS VLIM option=1: editor arrow blocked 2
+PASS VLIM option=1: editor arrow snaps from outside 2
+PASS VLIM option=1: in-range arrow advances without flash
+PASS VLIM option=1: knob lands exactly on HI without flashing
+PASS VLIM option=1: knob blocked 1
+PASS VLIM option=1: knob snaps without overshooting 1
+PASS VLIM option=1: knob blocked -1
+PASS VLIM option=1: knob snaps without overshooting -1
+PASS VLIM option=1: HI cannot cross LO
+PASS VLIM option=1: LO cannot cross HI
+PASS VLIM option=1: in-window recall keeps both limits
+PASS VLIM option=1: recall interprets the restored polarity only with the option
+PASS VLIM option=1: SCPI VOLT unrestricted
+PASS VLIM option=1: outside recall clears window, not voltage
+PASS VLIM option=1: reset clears limits and flash
+PASS VLIM option=1: default over-model Enter remains an error
+INFO return-address corrections (CALL pushes inst_next in byte units): 1267
 INFO memory faults: none
-RESULT PASS (200 passed, 0 failed)
+RESULT PASS (253 passed, 0 failed)

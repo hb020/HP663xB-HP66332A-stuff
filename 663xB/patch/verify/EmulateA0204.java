@@ -13,7 +13,6 @@
 // Prints PASS/FAIL per check and "RESULT PASS" when everything holds.
 //@category Firmware
 import ghidra.app.emulator.EmulatorHelper;
-import ghidra.app.script.GhidraScript;
 import ghidra.pcode.emulate.BreakCallBack;
 import ghidra.pcode.memstate.MemoryFaultHandler;
 import ghidra.pcode.memstate.MemoryState;
@@ -25,7 +24,7 @@ import ghidra.program.model.pcode.Varnode;
 import java.math.BigInteger;
 import java.util.*;
 
-public class EmulateA0204 extends GhidraScript {
+public class EmulateA0204 extends PanelLimitChecks {
     // ---- addresses ------------------------------------------------------------------------
     static final long RAM_BASE = 0x880000, RAM_LAST = 0x8832FF;
     static final long VMAX = 0x880441, VSET = 0x881B10, VTRIG = 0x881B11, VTRIG2 = 0x881B12,
@@ -151,11 +150,11 @@ public class EmulateA0204 extends GhidraScript {
     private Address word(long w) {
         return currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(w, true);
     }
-    private long rd(long w) {
+    protected long rd(long w) {
         byte[] b = emu.readMemory(word(w), 4);
         return (b[0] & 0xFFL) | (b[1] & 0xFFL) << 8 | (b[2] & 0xFFL) << 16 | (b[3] & 0xFFL) << 24;
     }
-    private void wr(long w, long v) { emu.writeMemoryValue(word(w), 4, v & 0xFFFFFFFFL); }
+    protected void wr(long w, long v) { emu.writeMemoryValue(word(w), 4, v & 0xFFFFFFFFL); }
     private long reg(String r) { return emu.readRegister(r).longValue(); }
     private void setReg(String r, long v) { emu.writeRegister(r, v); }
     private long pc() { return emu.getExecutionAddress().getAddressableWordOffset(); }
@@ -163,7 +162,7 @@ public class EmulateA0204 extends GhidraScript {
         emu.writeRegister(emu.getPCRegister(), w);
         if (pc() != w) throw new IllegalStateException("PC write semantics: wrote " + Long.toHexString(w) + " read " + Long.toHexString(pc()));
     }
-    private long sym(String s) { return sym.get(s); }
+    protected long sym(String s) { return sym.get(s); }
 
     private void loadRamImage() {
         try {
@@ -190,7 +189,7 @@ public class EmulateA0204 extends GhidraScript {
     }
 
     // ---- fresh machine state --------------------------------------------------------------
-    private void reset(int optionPresent) {
+    protected void reset(int optionPresent) {
         if (emu != null) emu.dispose();
         emu = new EmulatorHelper(currentProgram);
         emu.setMemoryFaultHandler(new MemoryFaultHandler() {
@@ -244,6 +243,10 @@ public class EmulateA0204 extends GhidraScript {
         else if (p == P_IRQ_ENTER) { log.add("irq_enter"); setReg("R0", reg("IE")); setReg("IE", rd(IEMASK)); }
         else if (p == P_POST_OV) log.add("post_5C30");
         else if (p == P_POST_SEQ) log.add("post_5CB4");
+        else if (p == 0x6932) log.add("display format");
+        else if (p == 0x5862) log.add("post inhibit during reset");
+        else if (p == 0xb4a5) setReg("R0", (int) reg("R0") / (int) reg("R1"));
+        else if (p == 0xb52f) setReg("R0", (int) reg("R0") % (int) reg("R1"));
         else if (STATE_IO.contains(p)) setReg("R0", 0);
         else {
             for (int i = 0; i < 5; i++) {
@@ -354,7 +357,12 @@ public class EmulateA0204 extends GhidraScript {
     }
 
     // ---- checks -----------------------------------------------------------------------------
-    private void check(String name, boolean ok, String detail) {
+    protected long invoke(long entry, long... args) throws Exception {
+        Result r = call(entry, args);
+        if (r.error != null) throw new IllegalStateException(Long.toHexString(entry) + ": " + dump(r));
+        return r.r0;
+    }
+    protected void check(String name, boolean ok, String detail) {
         if (ok) { passes++; println("PASS " + name); }
         else { failures++; println("FAIL " + name + " :: " + detail); }
     }
@@ -666,6 +674,7 @@ public class EmulateA0204 extends GhidraScript {
                     rd(PEND) == 0, dump(r));
             }
         }
+        panelLimits(false, EmulateA0204::f);
         // ---- summary -------------------------------------------------------------------------------
         println("INFO return-address corrections (CALL pushes inst_next in byte units): " + retFixes);
         println("INFO memory faults: " + (faults.isEmpty() ? "none" : faults.toString()));

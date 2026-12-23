@@ -6,7 +6,7 @@
     - [What is changed](#what-is-changed)
       - [Signed current and voltage with Relay Option 760](#signed-current-and-voltage-with-relay-option-760)
         - [More details](#more-details)
-      - [Next up: User interface voltage limits](#next-up-user-interface-voltage-limits)
+      - [Front-panel voltage limits](#front-panel-voltage-limits)
     - [Status](#status)
     - [How to build the target binaries](#how-to-build-the-target-binaries)
     - [Directory map](#directory-map)
@@ -148,15 +148,22 @@ There is only one current setpoint, and the stock range check keeps it positive.
 
 Two things I have not traced: how a zero setpoint in `REV` is displayed (it may show as −0), and what `OUTP:REL OFF` does to the applied polarity.
 
-#### Next up: User interface voltage limits
+#### Front-panel voltage limits
+
+Press **Protect** and scroll past the stock protection items to **`VLIM:LO`** and **`VLIM:HI`**. Open an item to see its current value; enter a voltage and press **Enter** to change it. Setting a limit does **not** move the output. For example, set LO to `2.000` and HI to `5.000` to restrict subsequent front-panel `VOLT` changes to 2–5 V.
+
+- **User interface:** The knob and editor arrows stop at the limits; keypad Enter applies the nearest allowed voltage. Trying to go past a user limit briefly lights `Prot` (nominally one second), with no beep, error or protection trip. Landing exactly on a limit does not flash. If a limit entry crosses the other limit, it stops at that limit and flashes too. If the setpoint is already outside the window, the first knob or arrow step snaps to the nearer endpoint. Arrows edit the displayed value; Enter applies it.
+- **Range and undo:** Without Option 760 the defaults are `0..Vmax`; with it they are `−Vmax..+Vmax`. To remove one limit, set it back to its model endpoint. A full instrument `*RST` also clears both, along with its usual reset effects. With neither limit set, an out-of-model keypad entry still gives the stock `OUT OF RANGE`.
+- **SCPI and NVRAM:** There is no `VLIM` command. Remote voltage programming, triggers, COMP and explicit polarity changes are not constrained. `*SAV` does not save limits. Recall keeps the window if the restored signed voltage is inside it (including either endpoint); otherwise it clears both limits and keeps the recalled voltage. Power cycling clears them.
+- **Other protection:** This is a front-panel editing aid, **not an output safety limit**. OVP, current limiting, calibration and real protection indications are unchanged.
 
 ### Status
 
-Untested alpha version. Waiting for the ROMs to arrive......
+Both images passed the offline disassembly checks and emulator suites: [66332A: 253 checks](66332A/patch/verify/results/emulate_A0203.txt) and [663xB: 256 checks](663xB/analysis/README.md#rebuild-and-verify). Neither image has been tested on an instrument. In particular, display fit, the physical `Prot` indication and its duration still need a bench check.
 
 ### How to build the target binaries
 
-Start at the workspace root with Python 3.10+ and GNU binutils 2.43.1 built for `tic4x-coff` (see [toolchain setup](#toolchain-setup)). For each model you need just the stock image at the path shown below, its `patch/build_*.py`, and its `patch/signed_voltage.s`. The `.s` file is the source of the **added patch**, not a disassembly of the stock ROM.
+Start at the workspace root with Python 3.10+ and GNU binutils 2.43.1 built for `tic4x-coff` (see [toolchain setup](#toolchain-setup)). For each model you need the stock image, its `patch/build_*.py` and `patch/signed_voltage.s`, and the shared [panel code](panel_limits.inc) and [menu descriptors](panel_menu.inc) at the root. These sources contain the **added patch**, not a disassembly of the stock ROM.
 
 ```sh
 # Use the supplied macOS arm64 tools, or substitute your own install prefix.
@@ -176,7 +183,7 @@ The original ROM is a 27C2048 in a PLCC-44 package, a one-time-programmable part
 
 ### Directory map
 
-For a minimum build, you need the matching stock ROM, its model-specific patch builder and `.s` source, and a working `tic4x-coff` binutils toolchain. The target `A.02` images are produced by the builders. The other non-generated items below are needed only to regenerate the disassembly or are optional context and tools.
+For a minimum build, use the inputs above and a working `tic4x-coff` binutils toolchain. The target `A.02` images are produced by the builders. The disassembly and analysis exports are optional.
 
 #### Minimum inputs and other supplied files
 
@@ -184,6 +191,7 @@ For a minimum build, you need the matching stock ROM, its model-specific patch b
 |---|---|
 | `663xB/663xB-A.01.04.BIN`; `66332A/66332A-A.01.03.BIN` | Matching stock ROMs, required to build the corresponding `663xB-A.02.04.BIN` and `66332A-A.02.03.BIN` targets. `663xB` here refers to the 6632B, 6633B and 6634B family. |
 | `663xB/patch/build_a0204.py`, `663xB/patch/signed_voltage.s`; `66332A/patch/build_a0203.py`, `66332A/patch/signed_voltage.s` | Model-specific patch builders and source, required to build the targets. |
+| `panel_limits.inc`, `panel_menu.inc` | Front-panel implementation and menu data assembled into both targets. |
 | `66332A/tools/tic4x-coff-binutils*/` | Shared host toolchain: `bin/` contains the target-prefixed executables; `lib/`, `share/` and `tic4x-coff/` are installed support files. Built from GNU sources, not from firmware. A working equivalent toolchain may be used instead. |
 | `663xB/ghidra/scripts/`, `66332A/ghidra/scripts/` | Supplied, model-specific Java analysis scripts, needed only to regenerate the disassembly. Use the `663xB` scripts for the B family and the `66332` scripts for the A. |
 | `66332A/ghidra/TMS320C3x/` | Shared Ghidra processor extension, needed only to regenerate the disassembly and not extracted from either ROM. `data/languages/` holds the SLEIGH source and language/compiler specifications; `.sla` is compiled and `.sla.lock` is not a source input. Use this adapted module for **both** models. |

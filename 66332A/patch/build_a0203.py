@@ -28,11 +28,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SRC = os.path.join(HERE, 'signed_voltage.s')
 CACHE = os.path.join(HERE, 'build')
+SHARED = Path(ROOT).parent
 
 ORIG_SHA256 = '187d6ec1519be3da28678c3fdec4fd9eba6dbb97b11d05023873309e495fc82f'
 NWORDS = 0x10000
@@ -48,6 +50,14 @@ RATING_VMAX = 5              # rating record word 5 = Vmax (copied to @0x3FD)
 CALL = 0x62000000            # CALL addr24
 BR = 0x60000000
 HOOKS = [
+    (0x3400, 0x332D, 'vl_menu', None, 'Protect menu list'),
+    (0xC191, 0x8832FF, None, 0x8832F7, 'reserve eight words above the heap'),
+    (0x0813, 0x08200421, 'vl_reset', CALL, 'common reset'),
+    (0x4B5C, 0x1020062B, 'vl_annunciators', BR, 'final annunciator composition'),
+    (0x48CE, 0x142005EB, 'vl_arrow', CALL, 'editor decrement'),
+    (0x48D6, 0x142005EB, 'vl_arrow', CALL, 'editor increment'),
+    (0x602D, 0x14410301, 'vl_knob', CALL, 'knob decrement'),
+    (0x603A, 0x14410301, 'vl_knob', CALL, 'knob increment'),
     (0x1DAD, 0x667A, 'sv_volt_set', None, 'SCPI VOLT handler'),
     (0x1DB0, 0x668D, 'sv_volt_q', None, 'SCPI VOLT? handler'),
     (0x1D8F, 0x66A1, 'sv_vtrig_set', None, 'SCPI VOLT:TRIG handler'),
@@ -114,6 +124,11 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def source_digest():
+    return sha256(b'\0'.join(p.read_bytes() for p in
+                             (Path(SRC), SHARED / 'panel_limits.inc', SHARED / 'panel_menu.inc')))
+
+
 def cinit_map(words):
     m = {}
     a = CINIT
@@ -145,17 +160,17 @@ def fix_listing(text):
 
 
 def assemble(prefix):
-    src_sha = sha256(open(SRC, 'rb').read())
+    src_sha = source_digest()
     with tempfile.TemporaryDirectory() as td:
         obj, out, ld = (os.path.join(td, n) for n in ('sv.o', 'sv.out', 'sv.ld'))
         binf = os.path.join(td, 'sv.bin')
         with open(ld, 'w') as f:
             f.write('SECTIONS { .text 0x%X : { *(.text) } }\n' % BASE)
-        subprocess.run([prefix + 'as', '-mcpu=32', '-o', obj, SRC], check=True)
+        subprocess.run([prefix + 'as', '-mcpu=32', '-I', SHARED, '-o', obj, SRC], check=True)
         subprocess.run([prefix + 'ld', '-nostdlib', '-T', ld, '-o', out, obj], check=True)
         subprocess.run([prefix + 'objcopy', '-O', 'binary', '-j', '.text', out, binf], check=True)
         nm = subprocess.run([prefix + 'nm', '-n', out], check=True, capture_output=True, text=True).stdout
-        listing = subprocess.run([prefix + 'objdump', '-d', out], check=True,
+        listing = subprocess.run([prefix + 'objdump', '-dz', out], check=True,
                                  capture_output=True, text=True).stdout
         blob = open(binf, 'rb').read()
     listing = fix_listing(listing)
@@ -178,8 +193,8 @@ def load_cache():
         meta = json.load(open(os.path.join(CACHE, 'symbols.json')))
     except OSError:
         die('no tic4x-coff toolchain found and no cached blob in patch/build/')
-    if meta['source_sha256'] != sha256(open(SRC, 'rb').read()):
-        die('patch/build/ cache is stale (signed_voltage.s changed); rebuild with the toolchain')
+    if meta['source_sha256'] != source_digest():
+        die('patch/build/ cache is stale (patch source changed); rebuild with the toolchain')
     if meta['base'] != BASE:
         die('cached blob was linked at another base')
     return blob, meta['symbols'], 'cached blob patch/build/signed_voltage.bin'
@@ -218,7 +233,7 @@ def main():
 
     # Vmax table: {+Vmax, -Vmax} pairs must be exact negations and cover every model.
     vt = syms['vtab']
-    npairs = (syms['sv_end'] - vt) // 2
+    npairs = (syms['vl_menu'] - vt) // 2
     pairs = [(code[vt - BASE + 2 * i], code[vt - BASE + 2 * i + 1]) for i in range(npairs)]
     for pos, neg in pairs:
         if ti2f(neg) != -ti2f(pos) or ti2f(pos) <= 0:
