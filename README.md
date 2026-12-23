@@ -1,4 +1,20 @@
-# HP663xB-HP66332A-stuff
+# HP663xB-HP66332A-stuff  <!-- omit in toc -->
+
+- [Goal of the repository](#goal-of-the-repository)
+  - [NVRAM dump too for these PSUs](#nvram-dump-too-for-these-psus)
+  - [Extended ROM, Rebuilding the HP 663xB and 66332A firmware](#extended-rom-rebuilding-the-hp-663xb-and-66332a-firmware)
+    - [What is changed](#what-is-changed)
+      - [Signed voltage with Relay Option 760](#signed-voltage-with-relay-option-760)
+    - [Status](#status)
+    - [How to build the target binaries](#how-to-build-the-target-binaries)
+    - [Directory map](#directory-map)
+      - [Minimum inputs and other supplied files](#minimum-inputs-and-other-supplied-files)
+      - [Generated directories and contents after disassembly (see below)](#generated-directories-and-contents-after-disassembly-see-below)
+      - [Toolchain setup](#toolchain-setup)
+    - [Optional: Disassembly, regenerate the stock projects and analysis exports](#optional-disassembly-regenerate-the-stock-projects-and-analysis-exports)
+  - [Documentation](#documentation)
+
+# Goal of the repository
 
 Work on NVRAM and ROMs of the HPAK 663xB / 66332A (and other compatible models)
 
@@ -35,7 +51,7 @@ These firmwares are also used on other PSUs from the same era:
 Not all support the same options, wattage or sink capabilities. It is possible to transform a 6632B into a 66332A, see [here](https://nicolas.tv/blog/6632b-to-66332a-mod).
 
 
-## NVRAM dump
+## NVRAM dump too for these PSUs
 
 `getnvram.py` dumps the full contents of the NVRAM, with explanations of the contents; it is capable of printing a markdown report with explanations of all values stored.
 
@@ -64,6 +80,22 @@ A new ROM with transparent support for option 760 (relay board), allowing easy c
 No more need to enter the Output menu or enter the `OUTP` SCPI commands.
 
 **You do not need a disassembly, decompiled C, TSV files, or Ghidra to build the target binaries.** Each builder verifies its own stock ROM, assembles the added Relay Option 760 signed-voltage code, and splices it into a copy. The two stock ROMs are not interchangeable. The targets are offline proofs of concept, not firmware tested on an instrument.
+
+### What is changed
+
+#### Signed voltage with Relay Option 760
+
+- **User interface:** The front-panel `VOLT` editor shows the signed setpoint and lets the knob and arrow keys cross zero, without using the Output menu. Negative voltage selects `REV`; zero or positive selects `NORM`. The voltage meter follows applied polarity, swapping MAX/MIN and HIGH/LOW before negating in `REV`.
+- **SCPI:** Existing `VOLT` and `VOLT:TRIG` commands accept signed values up to the stock model limit in either direction, and their queries report the sign. `VOLT MIN` and `VOLT? MIN` use the negative limit. A triggered voltage changes polarity only when applied. Scalar voltage measurements report signed DC, MAX, MIN, HIGH and LOW; RMS and array readings are unchanged. `OUTP:REL:POL` still works as before.
+- **NVRAM:** `*SAV` and `*RCL` preserve the immediate and triggered signs without arming a trigger on recall. The record layout, checksums and calibration data are unchanged. Existing presets remain readable, but stock firmware cannot decode the new marker used when the two saved polarities differ.
+- **Other changes:** The patch reuses the stock relay switching sequence. Without Option 760, voltage programming retains stock behavior. Current, OVP, calibration and COMP `VSET` are unchanged.
+
+**Model-specific differences**
+
+| | [66332A](OUTPUT_HANDLING.md#signed-voltage--relay-polarity-firmware-a0203) | [663xB](663xB/analysis/README.md#what-changes) |
+|---|---|---|
+| SCPI scalar voltage readback | `MEAS` and `FETC` use the polarity at acquisition. A reversal during the sweep returns error `603` instead of a reading. | `MEAS` uses the applied polarity when the query starts. Buffered `FETC:VOLT?` remains unsupported on the 6632B/6633B/6634B. |
+| Firmware identification | Front-panel `ROM:` and `*IDN?`: `A.02.03`; COMP `ROM?`: `A02 A03`. | Front-panel `ROM:` and `*IDN?`: `A.02.04`; COMP `ROM?`: `A02 A04`. |
 
 ### Status
 
@@ -171,3 +203,11 @@ Each model directory under `$work` should now contain the `.gpr`/`.rep` pair and
 | `strings.tsv` | Printable string candidates and their locations: 582 for B; 394 for A. |
 | `diagnostics.tsv` | Diagnostic codes, record and string addresses, and message text: 82 entries per model. All counts exclude the header. |
 
+## Documentation
+
+The following documents can be of use:
+
+- [ROM_PATCHING](ROM_PATCHING.md): how to do the ROM patching.
+- [OUTPUT_HANDLING](OUTPUT_HANDLING.md): how the output is handled by the stock firmware
+- [STOCK_ROM_DIFFERENCES](STOCK_ROM_DIFFERENCES.md): about the differences between the 2 source ROM images
+- [SCPI](SCPI.md): more details about the handling of some of the SCPI commands.
