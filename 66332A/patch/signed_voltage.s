@@ -6,6 +6,8 @@
 ;     v <  0  -> polarity REV  (bit 23 of @0x1AE6 = 1), magnitude |v| programmed
 ;     v >= 0  -> polarity NORM (bit 23 of @0x1AE6 = 0)
 ; Without the option, voltage programming uses the stock unsigned handlers.
+; Scalar voltage and current readings and the panel meter are negated while the
+; relays are applied in REV, so they report terminal polarity.
 ;
 ; Target : TMS320C32, GNU binutils tic4x-coff (as -mcpu=32), linked at 0xD400
 ;          (erased ROM 0xD3F1..0xFFFF). Built and spliced by build_a0203.py,
@@ -25,6 +27,7 @@
 ;   0x1D92  0x66C2  SCPI VOLT:TRIG?      -> sv_vtrig_q
 ;   0x72AE/0x7306/0x77C2  CALL 0x7795    -> CALL sv_trigger
 ;   0x5398/543C/5465/53EA/5413: successful voltage acquisition -> signed statistic
+;   0x52A0/5344/536D/52F2/531B: successful current acquisition -> signed statistic
 ;   0x5613/5D5E: SCPI buffer publication / applied relay change
 ;   0x619C/6159: snapshot saved state / finish restoring it
 ;   0xBF97  0x678F  .cinit front-panel VOLT getter  -> sv_fp_get
@@ -34,6 +37,13 @@
 ;   0xBCAE  0x31B8  .cinit meter V MIN getter       -> sv_mtr_min
 ;   0xBCB8  0x318B  .cinit meter V HIGH getter      -> sv_mtr_high
 ;   0xBCC2  0x319A  .cinit meter V LOW getter       -> sv_mtr_low
+;   0xBC9B  0x316D  .cinit meter I getter           -> sv_mtr_dc
+;   0xBC9F  0x31A9  .cinit meter I MAX getter       -> sv_mtr_max
+;   0xBCA9  0x31B8  .cinit meter I MIN getter       -> sv_mtr_min
+;   0xBCB3  0x318B  .cinit meter I HIGH getter      -> sv_mtr_high
+;   0xBCBD  0x319A  .cinit meter I LOW getter       -> sv_mtr_low
+; Voltage and current share these getters and statistics; only the acquired
+; channel differs, so one set of wrappers serves both.
 ; =============================================================================
 
 ; ---- original ROM routines --------------------------------------------------
@@ -68,7 +78,7 @@
         .set    TRIG_ARMED,     0x1c9f   ; 1 = trigger system initiated
         .set    VTRIG_PEND,     0x1ca1   ; !=0: VTRIG pending; bit2 = signed, bit1 = REV
         .set    BIG,            0x063f   ; float 1e20; |x| >= BIG is an error sentinel
-        .set    ACQ_POL,        0x198c   ; former DC statistic constant; its current-channel use is inlined
+        .set    ACQ_POL,        0x198c   ; former DC statistic constant (0x5093); both DC handlers are hooked
         .set    SCPI_BUFFER,    0x198d   ; pointer to the SCPI acquisition descriptor
         .set    ISR_BUFFER,     0x07c7   ; descriptor currently serviced by timer 1
 
@@ -280,7 +290,8 @@ ra_store:
         rets
 
 ; Enter only after the stock handler has checked the model and waited for
-; acquisition. AR4 is its output pointer; all five stock frames are identical.
+; acquisition. AR4 is its output pointer; all ten stock frames (voltage and
+; current DC/MAX/MIN/HIGH/LOW) are identical.
 sv_meas_dc:
         ldi     0x5093,r1
         ldi     0x5093,r2
@@ -329,7 +340,7 @@ mc_store:
         br      0x53a9
 
 ; -----------------------------------------------------------------------------
-; Front-panel meter voltage getters                       float f(float *out)
+; Front-panel meter voltage and current getters           float f(float *out)
 ;   Use live applied polarity, not the SCPI acquisition tag.
 ; -----------------------------------------------------------------------------
 sv_mtr_dc:

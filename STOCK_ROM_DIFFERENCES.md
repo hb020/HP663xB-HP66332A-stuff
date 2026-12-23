@@ -28,7 +28,7 @@ The three identifiers are distinct. The [A.01.03 display routines](66332A/analys
 | Nominal programming maximum for the target profiles | 66332A: **20.475 V** | 6632B: **20.475 V**; 6633B: **51.188 V**; 6634B: **102.380 V** |
 | Configuration word reported by `*OPT?` | RAM `8803FA`; 66332A template defaults to `0`, but other profiles include `1`, `1008`, `1009`, `7405` | RAM `88043D`; all eight templates default to `0` |
 
-The voltage values are decoded firmware limits, not measured output or nameplate ratings. Both tables put the rating-block pointer at entry word `+4`; the **field within that block** changes. A shared model string (even `HP6611C`) is not evidence that the ROMs can be interchanged. Likewise `*OPT?` formats saved configuration, not the live relay-board status. See the [A profile and option trace](66332A/analysis/SCPI.md) and [B rating and option trace](663xB/analysis/README.md#why-this-is-a-b-specific-port).
+The voltage values are decoded firmware limits, not measured output or nameplate ratings. Both tables put the rating-block pointer at entry word `+4`; the **field within that block** changes. A shared model string (even `HP6611C`) is not evidence that the ROMs can be interchanged. Likewise `*OPT?` formats saved configuration, not the live relay-board status. See the [A profile and option trace](SCPI.md) and [B rating and option trace](663xB/analysis/README.md#why-this-is-a-b-specific-port).
 
 ## Command and measurement differences
 
@@ -41,7 +41,7 @@ The voltage values are decoded firmware limits, not measured output or nameplate
 
 Two useful controls on that comparison:
 
-- **Relay Option 760 (high):** Both builds send the `0xCC` status request and test bit 2 active-low. The [A presence predicate](66332A/analysis/OUTPUT_HANDLING.md#how-the-probe-works) moves from `3FF9` to [`3F97` in B](663xB/analysis/firmware.asm#L16752); the `*OPT?` handler moves from `076C` to `0771`. A moved address is not a new feature.
+- **Relay Option 760 (high):** Both builds send the `0xCC` status request and test bit 2 active-low. The [A presence predicate](OUTPUT_HANDLING.md#how-the-probe-works) moves from `3FF9` to [`3F97` in B](663xB/analysis/firmware.asm#L16752); the `*OPT?` handler moves from `076C` to `0771`. A moved address is not a new feature.
 - **Diagnostics (high):** All **82** `(code, message)` pairs match, checked against both ROMs. The [A catalog](66332A/analysis/diagnostics.tsv) begins at RAM `881BD0`; the [B catalog](663xB/analysis/diagnostics.tsv) at `881C09`. The same messages do not imply that every model raises them under the same conditions.
 
 ## Binary layout and startup

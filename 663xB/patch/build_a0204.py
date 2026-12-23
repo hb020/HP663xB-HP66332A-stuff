@@ -27,12 +27,19 @@ DESCRIPTORS = {
     0x20DF: (0x533A, "sv_meas_dc"),  0x20A3: (0x53E3, "sv_meas_max"),
     0x2094: (0x540D, "sv_meas_min"), 0x20C1: (0x538F, "sv_meas_high"),
     0x20B2: (0x53B9, "sv_meas_low"),
+    0x2144: (0x523D, "sv_imeas_dc"),  0x2108: (0x52E6, "sv_imeas_max"),
+    0x20F9: (0x5310, "sv_imeas_min"), 0x2126: (0x5292, "sv_imeas_high"),
+    0x2117: (0x52BC, "sv_imeas_low"),
 }
 RAM_HOOKS = {
     0x881B5F: (0x6800, "sv_fp_get"), 0x881B60: (0x680A, "sv_fp_set"),
     0x880512: (0x3194, "sv_mtr_dc"), 0x880518: (0x31D0, "sv_mtr_max"),
     0x88051E: (0x31DF, "sv_mtr_min"), 0x880524: (0x31B2, "sv_mtr_high"),
     0x88052A: (0x31C1, "sv_mtr_low"),
+    # current meter objects (main meter obj[1] and the flag-1 items)
+    0x880513: (0x3194, "sv_mtr_dc"), 0x880515: (0x31D0, "sv_mtr_max"),
+    0x88051B: (0x31DF, "sv_mtr_min"), 0x880521: (0x31B2, "sv_mtr_high"),
+    0x880527: (0x31C1, "sv_mtr_low"),
 }
 TRIGGERS = {0x731D, 0x7372, 0x77FA}
 
@@ -156,7 +163,12 @@ def main():
     require({i for i in changed if not BASE <= i < end} == edits, "unexpected ROM edits outside cave")
     image = ROM.pack(*new)
     args.out.write_bytes(image)
-    log.append(f"{len(changed)} changed words\noutput SHA-256 {digest(image)}")
+    # AT27C4096 variant: PLCC pin 43 is PGM on the 27C2048 but A17 on the 27C4096,
+    # so the image is duplicated into both halves.
+    out4096 = args.out.with_name(args.out.stem + "_4096" + args.out.suffix)
+    out4096.write_bytes(image * 2)
+    log.append(f"{len(changed)} changed words\noutput SHA-256 {digest(image)}\n"
+               f"{out4096.name} SHA-256 {digest(image * 2)} (AT27C4096: image twice)")
     (BUILD / "patch_log.txt").write_text("\n".join(log) + "\n")
     print("\n".join(log))
 

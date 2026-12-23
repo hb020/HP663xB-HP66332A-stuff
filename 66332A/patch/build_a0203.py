@@ -8,7 +8,8 @@ Steps:
      (or reuse the cached blob in patch/build/ when the toolchain is missing),
   3. check the code cave is erased, the Vmax table and every model's Vmax,
   4. patch the hook words (each old value is asserted) and version strings,
-  5. write 66332A-A.02.03.BIN and patch/build/patch_log.txt.
+  5. write 66332A-A.02.03.BIN (27C2048), 66332A-A.02.03_4096.BIN (27C4096,
+     image duplicated into both halves) and patch/build/patch_log.txt.
 
 The input file is only read. Nothing is flashed.
 
@@ -59,7 +60,11 @@ HOOKS = [
     (0x5465, 0x08211993, 'sv_meas_min', BR, 'after successful voltage acquisition: MIN'),
     (0x53EA, 0x08211990, 'sv_meas_high', BR, 'after successful voltage acquisition: HIGH'),
     (0x5413, 0x08211991, 'sv_meas_low', BR, 'after successful voltage acquisition: LOW'),
-    (0x52A0, 0x0821198C, None, 0x08615093, 'inline unchanged current DC statistic (LDI #0x5093,R1)'),
+    (0x52A0, 0x0821198C, 'sv_meas_dc', BR, 'after successful current acquisition: DC'),
+    (0x5344, 0x08211992, 'sv_meas_max', BR, 'after successful current acquisition: MAX'),
+    (0x536D, 0x08211993, 'sv_meas_min', BR, 'after successful current acquisition: MIN'),
+    (0x52F2, 0x08211990, 'sv_meas_high', BR, 'after successful current acquisition: HIGH'),
+    (0x531B, 0x08211991, 'sv_meas_low', BR, 'after successful current acquisition: LOW'),
     (0xBE97, 0x5093, None, 0, 'initialize reclaimed DC pointer cell as NORM acquisition tag'),
     (0x5613, 0x152A07C7, 'sv_acq_open', CALL, 'publish SCPI acquisition descriptor and polarity'),
     (0x5D5E, 0x152019D6, 'sv_relay_applied', CALL, 'invalidate active sweep on actual reversal'),
@@ -72,6 +77,11 @@ HOOKS = [
     (0xBCAE, 0x31B8, 'sv_mtr_min', None, '.cinit 0x8804DA meter V MIN getter'),
     (0xBCB8, 0x318B, 'sv_mtr_high', None, '.cinit 0x8804E0 meter V HIGH getter'),
     (0xBCC2, 0x319A, 'sv_mtr_low', None, '.cinit 0x8804E6 meter V LOW getter'),
+    (0xBC9B, 0x316D, 'sv_mtr_dc', None, '.cinit 0x8804CF meter I getter'),
+    (0xBC9F, 0x31A9, 'sv_mtr_max', None, '.cinit 0x8804D1 meter I MAX getter'),
+    (0xBCA9, 0x31B8, 'sv_mtr_min', None, '.cinit 0x8804D7 meter I MIN getter'),
+    (0xBCB3, 0x318B, 'sv_mtr_high', None, '.cinit 0x8804DD meter I HIGH getter'),
+    (0xBCBD, 0x319A, 'sv_mtr_low', None, '.cinit 0x8804E3 meter I LOW getter'),
     # version: .cinit "A.01.03" (RAM 0x88069F..) -> "A.02.03"
     (0xBE2E, ord('1'), None, ord('2'), '.cinit revision string A.01.03 -> A.02.03'),
 ]
@@ -257,7 +267,13 @@ def main():
     if os.path.abspath(a.out) == os.path.abspath(a.rom):
         die('refusing to overwrite the input image')
     open(a.out, 'wb').write(out)
+    # AT27C4096 variant: PLCC pin 43 is PGM on the 27C2048 but A17 on the 27C4096,
+    # so the image is duplicated into both halves.
+    stem, ext = os.path.splitext(a.out)
+    out4096 = stem + '_4096' + ext
+    open(out4096, 'wb').write(out * 2)
     log.insert(2, 'output %s  sha256 %s' % (os.path.basename(a.out), sha256(out)))
+    log.insert(3, 'output %s  sha256 %s (AT27C4096: image twice)' % (os.path.basename(out4096), sha256(out * 2)))
     log.append('')
     log.append('%d words changed: %d hook/version words, %d code words' % (
         len(changed), len(changed) - len(code), len(code)))

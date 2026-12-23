@@ -1,0 +1,203 @@
+PASS float codec
+PASS native FUN_678F returns VSET
+PASS native FUN_6799(5.0)
+PASS native FUN_6799(25.0) out of range
+PASS native FUN_6799(-0.001) out of range
+PASS native FUN_6799(Vmax) accepted
+PASS absent VOLT 5.0
+PASS absent VOLT:TRIG 5.0
+PASS absent VOLT? 5.0
+PASS absent VOLT:TRIG? 5.0
+PASS absent front-panel set 5.0
+PASS absent VOLT -5.0
+PASS absent VOLT:TRIG -5.0
+PASS absent VOLT? -5.0
+PASS absent VOLT:TRIG? -5.0
+PASS absent front-panel set -5.0
+PASS absent VOLT 25.0
+PASS absent VOLT:TRIG 25.0
+PASS absent VOLT? 25.0
+PASS absent VOLT:TRIG? 25.0
+PASS absent front-panel set 25.0
+PASS absent VOLT 0.0
+PASS absent VOLT:TRIG 0.0
+PASS absent VOLT? 0.0
+PASS absent VOLT:TRIG? 0.0
+PASS absent front-panel set 0.0
+PASS absent VOLT MIN
+PASS absent VOLT:TRIG MIN
+PASS absent VOLT? MIN
+PASS absent VOLT:TRIG? MIN
+PASS absent VOLT MAX
+PASS absent VOLT:TRIG MAX
+PASS absent VOLT? MAX
+PASS absent VOLT:TRIG? MAX
+PASS absent front-panel get
+PASS absent front-panel get restores min pointer
+PASS absent trigger armed=0
+PASS absent trigger armed=1
+PASS NORM (@0x19D6=0, option 0) MEAS:VOLT dc unchanged
+PASS NORM (@0x19D6=0, option 0) meter dc unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:VOLT dc unchanged
+PASS NORM (@0x19D6=0, option 1) meter dc unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:VOLT max unchanged
+PASS NORM (@0x19D6=0, option 0) meter max unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:VOLT max unchanged
+PASS NORM (@0x19D6=0, option 1) meter max unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:VOLT min unchanged
+PASS NORM (@0x19D6=0, option 0) meter min unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:VOLT min unchanged
+PASS NORM (@0x19D6=0, option 1) meter min unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:VOLT high unchanged
+PASS NORM (@0x19D6=0, option 0) meter high unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:VOLT high unchanged
+PASS NORM (@0x19D6=0, option 1) meter high unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:VOLT low unchanged
+PASS NORM (@0x19D6=0, option 0) meter low unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:VOLT low unchanged
+PASS NORM (@0x19D6=0, option 1) meter low unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:VOLT dc unchanged
+PASS NORM (@0x19D6=2, option 0) meter dc unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:VOLT dc unchanged
+PASS NORM (@0x19D6=2, option 1) meter dc unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:VOLT max unchanged
+PASS NORM (@0x19D6=2, option 0) meter max unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:VOLT max unchanged
+PASS NORM (@0x19D6=2, option 1) meter max unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:VOLT min unchanged
+PASS NORM (@0x19D6=2, option 0) meter min unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:VOLT min unchanged
+PASS NORM (@0x19D6=2, option 1) meter min unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:VOLT high unchanged
+PASS NORM (@0x19D6=2, option 0) meter high unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:VOLT high unchanged
+PASS NORM (@0x19D6=2, option 1) meter high unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:VOLT low unchanged
+PASS NORM (@0x19D6=2, option 0) meter low unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:VOLT low unchanged
+PASS NORM (@0x19D6=2, option 1) meter low unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:CURR dc unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:CURR dc unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:CURR max unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:CURR max unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:CURR min unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:CURR min unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:CURR high unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:CURR high unchanged
+PASS NORM (@0x19D6=0, option 0) MEAS:CURR low unchanged
+PASS NORM (@0x19D6=0, option 1) MEAS:CURR low unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:CURR dc unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:CURR dc unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:CURR max unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:CURR max unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:CURR min unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:CURR min unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:CURR high unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:CURR high unchanged
+PASS NORM (@0x19D6=2, option 0) MEAS:CURR low unchanged
+PASS NORM (@0x19D6=2, option 1) MEAS:CURR low unchanged
+PASS current meter object dc -> sv_mtr_dc
+PASS current meter object max -> sv_mtr_max
+PASS current meter object min -> sv_mtr_min
+PASS current meter object high -> sv_mtr_high
+PASS current meter object low -> sv_mtr_low
+PASS VOLT -5 -> REV, VSET 5
+PASS VOLT -5 order: commit under IE mask, then FUN_6799
+PASS VOLT? after VOLT -5 -> -5
+PASS VOLT +5 from REV -> NORM
+PASS VOLT 0 from REV -> NORM, VSET 0
+PASS VOLT MIN -> -Vmax: REV, VSET 20.475
+PASS VOLT MAX -> +Vmax: NORM
+PASS VOLT -20.475 (exact) accepted
+PASS VOLT -25.0 -> -31 (-222), nothing changed
+PASS VOLT -25.0 no event posted
+PASS VOLT 25.0 -> -31 (-222), nothing changed
+PASS VOLT 25.0 no event posted
+PASS VOLT -20.6 -> -31 (-222), nothing changed
+PASS VOLT -20.6 no event posted
+PASS VOLT 20.6 -> -31 (-222), nothing changed
+PASS VOLT 20.6 no event posted
+PASS VOLT 4 keeps other OUTSTATE bits and a pending VOLT:TRIG
+PASS VOLT?  polarity REV -> -5.0
+PASS VOLT?  polarity NORM -> 5.0
+PASS VOLT? MIN polarity NORM -> -20.475000381469727
+PASS VOLT? MAX polarity REV -> 20.475000381469727
+PASS VOLT:TRIG -3 -> VTRIG 3, pending 7 (REV); output untouched
+PASS VOLT:TRIG -3 under IE mask, no event
+PASS VOLT:TRIG 3 -> pending 5 (NORM)
+PASS VOLT:TRIG 0 -> pending 5
+PASS VOLT:TRIG MIN -> 20.475 pending 7
+PASS VOLT:TRIG -25 -> -31, nothing changed
+PASS VOLT:TRIG? pending=7 polarity NORM -> -3.0
+PASS VOLT:TRIG? pending=5 polarity REV -> 3.0
+PASS VOLT:TRIG? pending=0 polarity REV -> -3.0
+PASS VOLT:TRIG? pending=0 polarity NORM -> 3.0
+PASS VOLT:TRIG? pending=1 polarity REV -> -3.0
+PASS VOLT:TRIG? pending=1 polarity NORM -> 3.0
+PASS VOLT:TRIG? MIN -> -20.475
+PASS trigger, pending 7 -> REV and VSET 3 committed, pending cleared
+PASS trigger commit under IE mask before FUN_7795
+PASS trigger, pending 5 -> NORM (INIT:CONT keeps armed)
+PASS trigger not armed -> nothing applied
+PASS trigger, legacy pending 1 -> polarity untouched
+PASS legacy pending: no critical section in the patch
+PASS REV MEAS:VOLT dc -> -(dc)
+PASS REV meter dc -> -(dc), R0 too
+PASS REV MEAS:VOLT max -> -(min)
+PASS REV meter max -> -(min), R0 too
+PASS REV MEAS:VOLT min -> -(max)
+PASS REV meter min -> -(max), R0 too
+PASS REV MEAS:VOLT high -> -(low)
+PASS REV meter high -> -(low), R0 too
+PASS REV MEAS:VOLT low -> -(high)
+PASS REV meter low -> -(high), R0 too
+PASS REV MEAS:CURR dc -> -(dc)
+PASS REV MEAS:CURR max -> -(min)
+PASS REV MEAS:CURR min -> -(max)
+PASS REV MEAS:CURR high -> -(low)
+PASS REV MEAS:CURR low -> -(high)
+PASS mixed sweep: MEAS:CURR -> 0x57, *out untouched
+PASS REV MEAS 9.91e37 sentinel kept
+PASS REV meter 9.91e37 sentinel kept
+PASS REV MEAS error status passed through, *out untouched
+PASS publish SCPI sweep 0
+PASS reversal after acquisition keeps tag 0
+PASS FETC retains acquisition sign 0
+PASS publish SCPI sweep 1
+PASS reversal after acquisition keeps tag 1
+PASS FETC retains acquisition sign 1
+PASS mixed sweep stays invalid after switching back
+PASS new stable sweep replaces mixed sweep
+PASS front-panel get REV -> -5, min pointer -> -Vmax in ROM
+PASS front-panel get NORM -> +5
+PASS front-panel get, Vmax not in vtab -> min pointer 0x881B20 (0 V)
+PASS model Vmax 10.23799991607666 -> min pointer d55f = -10.23799991607666
+PASS model Vmax 15.355999946594238 -> min pointer d55d = -15.355999946594238
+PASS model Vmax 20.475000381469727 -> min pointer d55b = -20.475000381469727
+PASS front-panel set -5 -> REV, VSET 5
+PASS front-panel set -21 -> -31, nothing changed
+PASS front-panel step +0.1 -> -0.1: REV, VSET/VTRIG stay 0.1
+PASS front-panel step +0.1 -> -0.1: VSET reads 0.1
+PASS front-panel get after step shows -0.1
+PASS front-panel step -0.1 -> 0.0: NORM, VSET 0
+PASS save complete record 0/0
+PASS recall idle 0/0
+PASS recalled VOLT:TRIG? 0/0
+PASS re-save idle sign 0/0
+PASS save complete record 0/1
+PASS recall idle 0/1
+PASS recalled VOLT:TRIG? 0/1
+PASS re-save idle sign 0/1
+PASS absent recall of marked slot 0
+PASS save complete record 1/0
+PASS recall idle 1/0
+PASS recalled VOLT:TRIG? 1/0
+PASS re-save idle sign 1/0
+PASS absent recall of marked slot 1
+PASS save complete record 1/1
+PASS recall idle 1/1
+PASS recalled VOLT:TRIG? 1/1
+PASS re-save idle sign 1/1
+INFO return-address corrections (CALL pushes inst_next in byte units): 576
+INFO memory faults: none
+RESULT PASS (200 passed, 0 failed)

@@ -1,10 +1,12 @@
 # HP663xB-HP66332A-stuff  <!-- omit in toc -->
 
 - [Goal of the repository](#goal-of-the-repository)
-  - [NVRAM dump too for these PSUs](#nvram-dump-too-for-these-psus)
+  - [NVRAM dump tool for these PSUs](#nvram-dump-tool-for-these-psus)
   - [Extended ROM, Rebuilding the HP 663xB and 66332A firmware](#extended-rom-rebuilding-the-hp-663xb-and-66332a-firmware)
     - [What is changed](#what-is-changed)
-      - [Signed voltage with Relay Option 760](#signed-voltage-with-relay-option-760)
+      - [Signed current and voltage with Relay Option 760](#signed-current-and-voltage-with-relay-option-760)
+        - [More details](#more-details)
+      - [Next up: User interface voltage limits](#next-up-user-interface-voltage-limits)
     - [Status](#status)
     - [How to build the target binaries](#how-to-build-the-target-binaries)
     - [Directory map](#directory-map)
@@ -51,7 +53,7 @@ These firmwares are also used on other PSUs from the same era:
 Not all support the same options, wattage or sink capabilities. It is possible to transform a 6632B into a 66332A, see [here](https://nicolas.tv/blog/6632b-to-66332a-mod).
 
 
-## NVRAM dump too for these PSUs
+## NVRAM dump tool for these PSUs
 
 `getnvram.py` dumps the full contents of the NVRAM, with explanations of the contents; it is capable of printing a markdown report with explanations of all values stored.
 
@@ -83,19 +85,70 @@ No more need to enter the Output menu or enter the `OUTP` SCPI commands.
 
 ### What is changed
 
-#### Signed voltage with Relay Option 760
+#### Signed current and voltage with Relay Option 760
 
-- **User interface:** The front-panel `VOLT` editor shows the signed setpoint and lets the knob and arrow keys cross zero, without using the Output menu. Negative voltage selects `REV`; zero or positive selects `NORM`. The voltage meter follows applied polarity, swapping MAX/MIN and HIGH/LOW before negating in `REV`.
-- **SCPI:** Existing `VOLT` and `VOLT:TRIG` commands accept signed values up to the stock model limit in either direction, and their queries report the sign. `VOLT MIN` and `VOLT? MIN` use the negative limit. A triggered voltage changes polarity only when applied. Scalar voltage measurements report signed DC, MAX, MIN, HIGH and LOW; RMS and array readings are unchanged. `OUTP:REL:POL` still works as before.
+- **User interface:** The front-panel `VOLT` editor shows the signed setpoint and lets the knob and arrow keys cross zero, without using the Output menu. Negative voltage selects `REV`; zero or positive selects `NORM`. The voltage and current meters follow applied polarity, swapping MAX/MIN and HIGH/LOW before negating in `REV`.
+- **SCPI:** Existing `VOLT` and `VOLT:TRIG` commands accept signed values up to the stock model limit in either direction, and their queries report the sign. `MIN` and `MAX` in `VOLT`, `VOLT?`, `VOLT:TRIG` and `VOLT:TRIG?` select the negative and positive limits. A triggered voltage changes polarity only when applied. Scalar voltage and current measurements report signed DC, MAX, MIN, HIGH and LOW; RMS and array readings are unchanged. `CURR` stays a positive limit and applies in both directions. `OUTP:REL:POL` still works as before.
 - **NVRAM:** `*SAV` and `*RCL` preserve the immediate and triggered signs without arming a trigger on recall. The record layout, checksums and calibration data are unchanged. Existing presets remain readable, but stock firmware cannot decode the new marker used when the two saved polarities differ.
-- **Other changes:** The patch reuses the stock relay switching sequence. Without Option 760, voltage programming retains stock behavior. Current, OVP, calibration and COMP `VSET` are unchanged.
+- **Other changes:** The patch reuses the stock relay switching sequence. Without Option 760, voltage programming and readings work as in the stock firmware, with two exceptions: each voltage command or query first probes for the option, which adds a small delay, and recalling a preset saved with opposite immediate and triggered polarities (only possible with the option) restores the triggered voltage as a positive magnitude. The current setpoint, the `CC+`/`CC-` status bits, OVP, calibration and COMP `VSET` are unchanged.
 
 **Model-specific differences**
 
 | | [66332A](OUTPUT_HANDLING.md#signed-voltage--relay-polarity-firmware-a0203) | [663xB](663xB/analysis/README.md#what-changes) |
 |---|---|---|
-| SCPI scalar voltage readback | `MEAS` and `FETC` use the polarity at acquisition. A reversal during the sweep returns error `603` instead of a reading. | `MEAS` uses the applied polarity when the query starts. Buffered `FETC:VOLT?` remains unsupported on the 6632B/6633B/6634B. |
+| SCPI scalar voltage and current readback | `MEAS` and `FETC` use the polarity at acquisition. A reversal during the sweep returns error `603` instead of a reading. | `MEAS` uses the applied polarity when the query starts. Buffered `FETC:VOLT?` and `FETC:CURR?` remain unsupported on the 6632B/6633B/6634B. |
 | Firmware identification | Front-panel `ROM:` and `*IDN?`: `A.02.03`; COMP `ROM?`: `A02 A03`. | Front-panel `ROM:` and `*IDN?`: `A.02.04`; COMP `ROM?`: `A02 A04`. |
+
+##### More details
+
+Both explicit and implicit switching change the same polarity bit. The difference is when that bit changes and whether the voltage magnitude changes with it.
+
+**Two polarity states drive the signs**
+
+- **Programmed polarity:** what has been requested. This is bit 23 of the output state word.
+- **Applied polarity:** what the relays are actually switched to. The stock relay sequencer updates it after it finishes switching.
+
+**How each path changes the polarity**
+
+| Path | What it changes |
+|---|---|
+| Explicit: front-panel Output → `RELAY NORM/REVERSE`, `OUTP:REL:POL`, COMP `POL` | Only the programmed polarity. This is still stock code; the setpoint magnitude is not touched. |
+| Implicit: front-panel or SCPI `VOLT` with a negative value | Programmed polarity and magnitude together, in one protected update. Zero or positive selects `NORM`. |
+| Implicit: `VOLT:TRIG` with a negative value | Stores a pending polarity. It is applied together with the magnitude only when the trigger fires. |
+
+In every case, the stock relay sequencer does the actual switching and updates the applied polarity afterwards.
+
+**What happens to the signs (Option 760 fitted)**
+
+| Quantity | Sign follows | Result |
+|---|---|---|
+| `VOLT?`, front-panel `VOLT` setpoint | Programmed polarity | The magnitude is negated in `REV`. After `VOLT 5` then `OUTP:REL:POL REV`, `VOLT?` returns −5 immediately, even before the relays have moved. |
+| `VOLT:TRIG?` | Pending polarity if a signed trigger is staged, otherwise programmed polarity | |
+| Scalar voltage and current readings: `MEAS:VOLT[:DC]?`, `MEAS:CURR[:DC]?` and their `:MAX/:MIN/:HIGH/:LOW?`, plus the front-panel V and I meters | Applied polarity | Value = stock reading × (−1 in `REV`). MAX and MIN, and HIGH and LOW, are swapped before negating. A negative stock reading keeps its meaning: an internal −0.1 A (sinking) reads +0.1 A in `REV`, still sinking because the voltage is now negative. The result is the voltage and current at the output terminals, so a sourcing supply reads −V and −I in `REV` and V×I stays positive. "No data" sentinels are kept as they are. |
+| RMS (`ACDC`) and array readings | Not patched | They keep the stock sign, so in `REV` they disagree with the scalar readings. |
+| `CURR?`, `CURR:TRIG?`, front-panel `CURR` | Not patched | The setpoint stays a positive magnitude. It is a limit that applies in both directions, see below. |
+| `CC+`/`CC-` operation status bits | Not patched | They keep the regulator's sense. In `REV`, a supply limiting while sourcing reports `CC+` while the current reads negative. |
+
+**Why the current setpoint stays positive**
+
+There is only one current setpoint, and the stock range check keeps it positive. The current-DAC routine (66332A `0x5C6D`, 663xB `0x5CD7`) programs the current-limit DAC from the setpoint magnitude. It moves the second, negative-current DAC away from its calibrated zero only for setpoints below a small model constant (1 to 10 mA). The relay sits after the regulator, and switching it never reprograms either DAC. In `REV` the regulator therefore behaves exactly as in `NORM`, mirrored at the terminals. Any sink limit is set by that unchanged regulator, not by the sign of `CURR`, so a signed `CURR` would carry no extra information.
+
+**The paths interact**
+
+- An explicit `REV` holds only until the next `VOLT`, front-panel or SCPI. That command decides the polarity again from its own sign, so a positive value switches back to `NORM`.
+- An implicit change also changes what the Output menu and `OUTP:REL:POL?` show.
+- For a short time while the relays switch, the setpoint already shows the new sign but measurements still use the old applied polarity.
+
+**Model differences for scalar SCPI voltage and current readings**
+
+- **66332A:** the polarity is recorded when the acquisition starts. If the polarity reverses during the sweep, the query returns error 603 instead of a reading.
+- **663xB:** uses the applied polarity at the moment the query runs. No mixed-sweep detection.
+
+**Without Option 760:** signs are as in the stock firmware, and `OUTP:REL:POL` returns −241. See *Other changes* above for the two exceptions.
+
+Two things I have not traced: how a zero setpoint in `REV` is displayed (it may show as −0), and what `OUTP:REL OFF` does to the applied polarity.
+
+#### Next up: User interface voltage limits
 
 ### Status
 
@@ -111,6 +164,15 @@ export TIC4X_PREFIX="$PWD/66332A/tools/tic4x-coff-binutils-2.43.1/bin/tic4x-coff
 python3 663xB/patch/build_a0204.py      # 663xB-A.01.04.BIN -> 663xB-A.02.04.BIN
 python3 66332A/patch/build_a0203.py    # 66332A-A.01.03.BIN -> 66332A-A.02.03.BIN
 ```
+
+Each builder writes two images:
+
+| Image | Target chip | Contents |
+|---|---|---|
+| `663xB-A.02.04.BIN`, `66332A-A.02.03.BIN` | 27C2048 (128K×16) | The patched 256 KB image. |
+| `663xB-A.02.04_4096.BIN`, `66332A-A.02.03_4096.BIN` | 27C4096 (256K×16) | The same image twice (512 KB), so both halves hold the firmware. |
+
+The original ROM is a 27C2048 in a PLCC-44 package, a one-time-programmable part. For a UV-erasable replacement in the same footprint, the parts available are 27C4096-class chips in a windowed ceramic J-lead package, often sold as CLCC-44, like the Hitachi HN27C4096ACC. On PLCC-44, pin 43 is `PGM` on the 27C2048 but `A17` on the 27C4096. Duplicating the image makes the 4096 return the right data whatever level the board drives on that pin. A true leadless CLCC does not fit a PLCC socket; use a J-leaded part. Check the chip marking and the board before programming (see [ROM_PATCHING.md](ROM_PATCHING.md#assembly-and-patching-workflow)).
 
 ### Directory map
 
@@ -194,7 +256,7 @@ Import each file as a raw little-endian TMS320C3x image at word address zero. Do
   -postScript Finish66332.java "$work/66332A/analysis"
 ```
 
-Each model directory under `$work` should now contain the `.gpr`/`.rep` pair and these six files in `analysis/`:
+Each model directory under `$work` should now contain the `.gpr`/`.rep` pair and these six files in `analysis/`. The documentation links into `66332A/analysis/` and `663xB/analysis/`; to make those links resolve, regenerate into the model directories themselves (git-ignored) as described in [66332A/analysis/README.md](66332A/analysis/README.md#reproducing-on-a-mac) and [663xB/analysis/README.md](663xB/analysis/README.md#inspect-the-stock-firmware).
 
 | Generated files | What to expect |
 |---|---|

@@ -1,0 +1,677 @@
+// P-code emulation test of the A.02.04 patch (signed voltage -> Relay Option 760 polarity).
+//
+// Runs the patch routines and the original A.01.04 routines in Ghidra's emulator on a
+// program imported from 663xB-A.02.04.BIN (BinaryLoader, TMS320C3x:LE:32:default):
+//  * RAM 0x880000..0x8832FF is initialized from the image's .cinit records;
+//  * TI floating-point user ops model the operations exercised by these tests;
+//  * stubs: serial status read 0x3F7D (the active-low predicate itself executes), RTOS critical-section entry
+//    0x87FF2B (R0 = IE; IE = @0x1D69), the event posts FUN_5C30/FUN_5CB4 and the
+//    MEAS/meter measurement originals (fixed values). Everything else runs natively,
+//    e.g. FUN_4FC7 (range check), FUN_680A (VOLT setter), FUN_77CD (trigger), FUN_8EF9;
+//  * every call checks stack balance and the callee-saved registers, diffs all of RAM,
+//    and records patch writes to VSET/VTRIG/OUTSTATE/VTRIG_PEND with the IE value.
+// Prints PASS/FAIL per check and "RESULT PASS" when everything holds.
+//@category Firmware
+import ghidra.app.emulator.EmulatorHelper;
+import ghidra.app.script.GhidraScript;
+import ghidra.pcode.emulate.BreakCallBack;
+import ghidra.pcode.memstate.MemoryFaultHandler;
+import ghidra.pcode.memstate.MemoryState;
+import ghidra.pcode.pcoderaw.PcodeOpRaw;
+import ghidra.program.model.address.Address;
+import ghidra.program.model.lang.Register;
+import ghidra.program.model.pcode.Varnode;
+
+import java.math.BigInteger;
+import java.util.*;
+
+public class EmulateA0204 extends GhidraScript {
+    // ---- addresses ------------------------------------------------------------------------
+    static final long RAM_BASE = 0x880000, RAM_LAST = 0x8832FF;
+    static final long VMAX = 0x880441, VSET = 0x881B10, VTRIG = 0x881B11, VTRIG2 = 0x881B12,
+        OUTSTATE = 0x881B1F, POL_APPLIED = 0x881A0F, TRIG_ARMED = 0x881CD8, PEND2 = 0x881CD9,
+        PEND = 0x881CDA, IEMASK = 0x881D69, FP_MINPTR = 0x881B61, VMIN0 = 0x881B59, MODELS = 0x8803F7;
+    static final long STACK = 0x8C0000, PARAM = 0x8D0000, OUT = 0x8D0010, RET_MAGIC = 0xFFF0;
+    static final long IE_RUN = 0x0007, IE_MASKED = 0x0001;
+    static final long BIT23 = 1L << 23, OUT_BASE = 0x25;
+    static final int NUM = 1, KW = 2;      // parameter types: anything but 2 is numeric
+    static final long ERR_RANGE = 0xFFFFFFE1L;  // -31
+
+    static final long P_STATUS = 0x3F7D, P_PROBE = 0x3F97, P_IRQ_ENTER = 0x87FF2B, P_IRQ_LEAVE = 0x8EF9,
+        P_POST_OV = 0x5C30, P_POST_SEQ = 0x5CB4;
+    static final long O_VOLT = 0x66EB, O_VOLT_Q = 0x66FE, O_VTRIG = 0x6712, O_VTRIG_Q = 0x6733,
+        O_FP_GET = 0x6800, O_FP_SET = 0x680A, O_TRIG = 0x77CD;
+    static final String[] MEAS = {"dc", "max", "min", "high", "low"};
+    static final long[] O_MEAS = {0x533A, 0x53E3, 0x540D, 0x538F, 0x53B9};
+    static final long[] O_MTR = {0x3194, 0x31D0, 0x31DF, 0x31B2, 0x31C1};
+    static final long[] O_IMEAS = {0x523D, 0x52E6, 0x5310, 0x5292, 0x52BC};   // current DC/MAX/MIN/HIGH/LOW
+    static final long[] I_OBJ = {0x880513, 0x880515, 0x88051B, 0x880521, 0x880527};  // current meter getter words
+    // EEPROM, locks, event queue and unrelated recall setters; the native record copy and ABORt run.
+    static final Set<Long> STATE_IO = Set.of(0x9B47L, 0x9B7DL, 0x2B37L, 0x2B9EL, 0x99A4L,
+        0x283FL, 0x27EEL, 0x5D1CL, 0x6854L, 0x6830L, 0x6888L, 0x62ECL, 0x5BB7L, 0x6D63L);
+    static final int[] MIRROR = {0, 2, 1, 4, 3};
+    static final String[] SAVED = {"R4", "R5", "R6E", "R7E", "AR3", "AR4", "AR5", "AR6", "AR7", "DP"};
+
+    private final Map<String, Long> sym = new HashMap<>();
+    private byte[] ramImage;
+    private EmulatorHelper emu;
+    private int present;
+    private final List<String> log = new ArrayList<>();
+    private final List<String> caveWrites = new ArrayList<>();
+    private final Set<String> faults = new TreeSet<>();
+    private final Map<Long, Long> stubValue = new HashMap<>();
+    private long stubStatus;
+    private int retFixes, passes, failures;
+
+    // ---- TMS320C3x floating point ---------------------------------------------------------
+    static double ext2d(long x) {
+        int e = (byte) (x >>> 32);
+        if (e == -128) return 0.0;
+        long m = x & 0xFFFFFFFFL;
+        double f = (m & 0x7FFFFFFFL) / 2147483648.0;
+        return Math.scalb((m & 0x80000000L) != 0 ? -2.0 + f : 1.0 + f, e);
+    }
+
+    static long d2ext(double v, int fb) {
+        if (v == 0.0) return 0x80L << 32;
+        boolean s = v < 0;
+        double a = Math.abs(v), scale = Math.scalb(1.0, fb);
+        int e = Math.getExponent(a);
+        double m = Math.scalb(a, -e);
+        long f;
+        if (!s) {
+            f = Math.round((m - 1.0) * scale);
+            if (f >= (1L << fb)) { e++; f = 0; }
+        } else if (m == 1.0) {
+            e--; f = 0;
+        } else {
+            f = Math.round((2.0 - m) * scale);
+            if (f >= (1L << fb)) { e--; f = 0; }
+        }
+        if (e > 127 || e < -127) throw new ArithmeticException("TI float range: " + v);
+        return ((long) (e & 0xFF) << 32) | (s ? 0x80000000L : 0) | (f << (31 - fb));
+    }
+
+    static long ldf32(long w) { return (((w >>> 24) & 0xFF) << 32) | ((w & 0xFFFFFFL) << 8); }
+    static long stf32(long x) { return (((x >>> 32) & 0xFF) << 24) | ((x >>> 8) & 0xFFFFFFL); }
+    static long f(double v) { return stf32(d2ext(v, 23)); }
+    static double w2d(long w) { return ext2d(ldf32(w)); }
+
+    private abstract static class Op extends BreakCallBack {
+        abstract long apply(long[] in);
+        @Override public boolean pcodeCallback(PcodeOpRaw op) {
+            MemoryState ms = emulate.getMemoryState();
+            long[] in = new long[op.getNumInputs() - 1];
+            for (int i = 1; i < op.getNumInputs(); i++) in[i - 1] = ms.getBigInteger(op.getInput(i), false).longValue();
+            Varnode out = op.getOutput();
+            long r = apply(in);
+            if (out != null) {
+                BigInteger mask = BigInteger.ONE.shiftLeft(8 * out.getSize()).subtract(BigInteger.ONE);
+                ms.setValue(out, BigInteger.valueOf(r).and(mask));
+            }
+            return true;
+        }
+    }
+
+    private void op(String name, java.util.function.ToLongFunction<long[]> fn) {
+        emu.registerCallOtherCallback(name, new Op() { long apply(long[] in) { return fn.applyAsLong(in); } });
+    }
+
+    private void registerFloatOps() {
+        op("ti_ldf32", in -> ldf32(in[0] & 0xFFFFFFFFL));
+        op("ti_stf32", in -> stf32(in[0]));
+        op("ti_short_float", in -> {
+            long h = in[0] & 0xFFFF;
+            int e = (int) (h << 48 >> 60);
+            if (e == -8) return 0x80L << 32;
+            return ((long) (e & 0xFF) << 32) | ((h >> 11 & 1) << 31) | ((h & 0x7FF) << 20);
+        });
+        op("ti_addf", in -> d2ext(ext2d(in[0]) + ext2d(in[1]), 31));
+        op("ti_subf", in -> d2ext(ext2d(in[0]) - ext2d(in[1]), 31));
+        op("ti_mpyf", in -> d2ext(ext2d(in[0]) * ext2d(in[1]), 31));
+        op("ti_negf", in -> d2ext(-ext2d(in[0]), 31));
+        op("ti_absf", in -> d2ext(Math.abs(ext2d(in[0])), 31));
+        op("ti_fix", in -> (long) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, Math.floor(ext2d(in[0])))));
+        op("ti_float", in -> d2ext((int) in[0], 31));
+        op("ti_norm", in -> in[0]);
+        op("ti_rnd", in -> d2ext(ext2d(in[0]), 23));
+        op("ti_lde", in -> (in[1] & 0xFF00000000L) | (in[0] & 0xFFFFFFFFL));
+        op("ti_ldm", in -> (in[0] & 0xFF00000000L) | (in[1] & 0xFFFFFFFFL));
+        op("ti_is_negative", in -> (in[0] >>> 31) & 1);
+        op("ti_is_zero", in -> ((in[0] >>> 32) & 0xFF) == 0x80 ? 1 : 0);
+        emu.registerDefaultCallOtherCallback(new BreakCallBack() {
+            @Override public boolean pcodeCallback(PcodeOpRaw op) {
+                throw new IllegalStateException("unexpected user op " + op.getInput(0).getOffset()
+                    + " at " + Long.toHexString(pc()));
+            }
+        });
+    }
+
+    // ---- memory / registers ---------------------------------------------------------------
+    private Address word(long w) {
+        return currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(w, true);
+    }
+    private long rd(long w) {
+        byte[] b = emu.readMemory(word(w), 4);
+        return (b[0] & 0xFFL) | (b[1] & 0xFFL) << 8 | (b[2] & 0xFFL) << 16 | (b[3] & 0xFFL) << 24;
+    }
+    private void wr(long w, long v) { emu.writeMemoryValue(word(w), 4, v & 0xFFFFFFFFL); }
+    private long reg(String r) { return emu.readRegister(r).longValue(); }
+    private void setReg(String r, long v) { emu.writeRegister(r, v); }
+    private long pc() { return emu.getExecutionAddress().getAddressableWordOffset(); }
+    private void setPc(long w) {
+        emu.writeRegister(emu.getPCRegister(), w);
+        if (pc() != w) throw new IllegalStateException("PC write semantics: wrote " + Long.toHexString(w) + " read " + Long.toHexString(pc()));
+    }
+    private long sym(String s) { return sym.get(s); }
+
+    private void loadRamImage() {
+        try {
+            var mem = currentProgram.getMemory();
+            ramImage = new byte[(int) (RAM_LAST - RAM_BASE + 1) * 4];
+            long s = mem.getInt(word(0x42)) & 0xFFFFFFFFL;
+            int records = 0;
+            while (true) {
+                long n = mem.getInt(word(s)) & 0xFFFFFFFFL;
+                if (n == 0) break;
+                long dest = mem.getInt(word(s + 1)) & 0xFFFFFFFFL;
+                for (long i = 0; i < n; i++) {
+                    int v = mem.getInt(word(s + 2 + i));
+                    int off = (int) (dest + i - RAM_BASE) * 4;
+                    for (int k = 0; k < 4; k++) ramImage[off + k] = (byte) (v >>> (8 * k));
+                }
+                s += n + 2;
+                records++;
+            }
+            if (records != 301) throw new IllegalStateException("cinit records: " + records);
+        } catch (ghidra.program.model.mem.MemoryAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ---- fresh machine state --------------------------------------------------------------
+    private void reset(int optionPresent) {
+        if (emu != null) emu.dispose();
+        emu = new EmulatorHelper(currentProgram);
+        emu.setMemoryFaultHandler(new MemoryFaultHandler() {
+            @Override public boolean uninitializedRead(Address a, int size, byte[] buf, int off) {
+                String what = a.toString();
+                if (a.isRegisterAddress()) {
+                    Register reg = currentProgram.getLanguage().getRegister(a, size);
+                    if (reg == null) reg = currentProgram.getLanguage().getRegister(a, 1);
+                    what += "=" + (reg == null ? "?" : reg.getName()) + "/" + size;
+                }
+                faults.add("uninitialized read " + what + " @pc=" + (emu == null ? "?" : emu.getExecutionAddress()));
+                return true;
+            }
+            @Override public boolean unknownAddress(Address a, boolean write) {
+                faults.add("unknown address " + a); return false;
+            }
+        });
+        registerFloatOps();
+        present = optionPresent;
+        emu.writeMemory(word(RAM_BASE), ramImage);
+        emu.writeMemory(word(STACK), new byte[0x400 * 4]);
+        emu.writeMemory(word(PARAM), new byte[0x40 * 4]);
+        for (Register reg : currentProgram.getLanguage().getRegisters()) {
+            if (reg.isBaseRegister() && !reg.isProcessorContext() && !reg.isProgramCounter())
+                emu.writeRegister(reg, BigInteger.ZERO);
+        }
+        wr(VMAX, 0x0423CCCDL);                   // 20.475 V (6632B)
+        wr(VSET, f(1.0)); wr(VTRIG, f(1.0)); wr(VTRIG2, f(0.5));
+        wr(OUTSTATE, OUT_BASE);
+        wr(IEMASK, IE_MASKED);
+        wr(POL_APPLIED, 0); wr(TRIG_ARMED, 0); wr(PEND, 0); wr(PEND2, 0);
+        setReg("DP", 0x88); setReg("SP", STACK); setReg("IE", IE_RUN); setReg("GIE", 1); setReg("ST", 0);
+        setReg("R4", 0x44444444L); setReg("R5", 0x55555555L);
+        emu.writeRegister("R6E", BigInteger.valueOf(ldf32(f(6.5))));
+        emu.writeRegister("R7E", BigInteger.valueOf(ldf32(f(-7.25))));
+        setReg("AR3", 0x8C0F00); setReg("AR4", 0xA4); setReg("AR5", 0xA5); setReg("AR6", 0xA6); setReg("AR7", 0xA7);
+        stubValue.clear();
+        stubStatus = 0;
+    }
+
+    private void retFromStub() {
+        long sp = reg("SP");
+        long ret = rd(sp);
+        setReg("SP", sp - 1);
+        setPc(ret);
+    }
+
+    private boolean stub(long p) {
+        long sp = reg("SP");
+        if (p == P_STATUS) { log.add("probe"); setReg("R0", present != 0 ? 0xC9 : 0xCD); }
+        else if (p == P_IRQ_ENTER) { log.add("irq_enter"); setReg("R0", reg("IE")); setReg("IE", rd(IEMASK)); }
+        else if (p == P_POST_OV) log.add("post_5C30");
+        else if (p == P_POST_SEQ) log.add("post_5CB4");
+        else if (STATE_IO.contains(p)) setReg("R0", 0);
+        else {
+            for (int i = 0; i < 5; i++) {
+                if (p == O_MEAS[i]) {
+                    long param = rd(sp - 1), out = rd(sp - 2);
+                    log.add("meas_" + MEAS[i] + "(" + Long.toHexString(param) + "," + Long.toHexString(out) + ")");
+                    if (stubStatus == 0) wr(out, stubValue.get(p));
+                    setReg("R0", stubStatus);
+                    retFromStub();
+                    return true;
+                }
+                if (p == O_IMEAS[i]) {
+                    long param = rd(sp - 1), out = rd(sp - 2);
+                    log.add("imeas_" + MEAS[i] + "(" + Long.toHexString(param) + "," + Long.toHexString(out) + ")");
+                    if (stubStatus == 0) wr(out, stubValue.get(p));
+                    setReg("R0", stubStatus);
+                    retFromStub();
+                    return true;
+                }
+                if (p == O_MTR[i]) {
+                    long out = rd(sp - 1);
+                    log.add("mtr_" + MEAS[i] + "(" + Long.toHexString(out) + ")");
+                    wr(out, stubValue.get(p));
+                    emu.writeRegister("R0E", BigInteger.valueOf(ldf32(stubValue.get(p))));
+                    retFromStub();
+                    return true;
+                }
+            }
+            return false;
+        }
+        retFromStub();
+        return true;
+    }
+
+    private static final long[] WATCH = {VSET, VTRIG, OUTSTATE, PEND, FP_MINPTR};
+    private static final Set<Long> CRITICAL = Set.of(VSET, VTRIG, OUTSTATE, PEND);
+
+    static class Result {
+        long r0; long r0e; Map<Long, Long> diff = new TreeMap<>(); List<String> log; String error;
+        long out;
+    }
+
+    // call f(args[0], args[1], ...): arguments pushed right to left, caller pops
+    private Result call(long func, long... args) throws Exception {
+        Result res = new Result();
+        log.clear();
+        caveWrites.clear();
+        Map<String, BigInteger> saved = new HashMap<>();
+        for (String r : SAVED) saved.put(r, emu.readRegister(r));
+        long ie0 = reg("IE");
+        byte[] before = emu.readMemory(word(RAM_BASE), ramImage.length);
+        long sp = reg("SP"), base = sp;
+        for (int i = args.length - 1; i >= 0; i--) wr(++sp, args[i]);
+        wr(++sp, RET_MAGIC);
+        setReg("SP", sp);
+        setPc(func);
+        int steps = 0;
+        while (pc() != RET_MAGIC) {
+            if (++steps > 20000) { res.error = "step limit"; break; }
+            long p = pc();
+            if (stub(p)) continue;
+            long iw = rd(p);
+            boolean isCall = (iw >>> 24) == 0x62 || (iw >>> 26) == 0x1c || (iw >>> 26) == 0x1d;
+            long sp0 = reg("SP");
+            long[] w0 = new long[WATCH.length];
+            for (int k = 0; k < WATCH.length; k++) w0[k] = rd(WATCH[k]);
+            if (!emu.step(monitor)) { res.error = "emulation error at " + Long.toHexString(p) + ": " + emu.getLastError(); break; }
+            if (isCall && reg("SP") == sp0 + 1) {
+                long ra = rd(sp0 + 1);
+                if (ra == (p + 1) * 4) { wr(sp0 + 1, p + 1); retFixes++; }
+                else if (ra != p + 1) { res.error = "odd return address " + Long.toHexString(ra) + " at " + Long.toHexString(p); break; }
+            }
+            for (int k = 0; k < WATCH.length; k++) {
+                long w1 = rd(WATCH[k]);
+                if (w1 != w0[k] && p >= sym("sv_start") && p < sym("vtab")) {
+                    caveWrites.add(String.format("%04x wrote %06x=%08x IE=%x", p, WATCH[k], w1, reg("IE")));
+                    if (CRITICAL.contains(WATCH[k]) && reg("IE") != rd(IEMASK)) {
+                        res.error = String.format("unmasked write of %06x at %04x (IE=%x)", WATCH[k], p, reg("IE"));
+                    }
+                }
+            }
+            if (p == P_IRQ_LEAVE) log.add("irq_leave");
+            else if (p == O_FP_SET) log.add("FUN_680A");
+            else if (p == O_TRIG) log.add("FUN_77CD");
+        }
+        if (res.error == null && reg("SP") != base + args.length) {
+            res.error = "stack imbalance: SP " + Long.toHexString(reg("SP")) + " expected " + Long.toHexString(base + args.length);
+        }
+        if (res.error == null) {
+            for (String r : SAVED) {
+                BigInteger v = emu.readRegister(r);
+                if (!v.equals(saved.get(r))) res.error = "callee-saved " + r + " changed " + saved.get(r).toString(16) + " -> " + v.toString(16);
+            }
+        }
+        if (res.error == null && reg("IE") != ie0) res.error = "IE not restored: " + Long.toHexString(reg("IE"));
+        setReg("SP", base);
+        byte[] after = emu.readMemory(word(RAM_BASE), ramImage.length);
+        for (int o = 0; o < after.length; o += 4) {
+            long a = 0, b = 0;
+            for (int k = 0; k < 4; k++) { a |= (before[o + k] & 0xFFL) << (8 * k); b |= (after[o + k] & 0xFFL) << (8 * k); }
+            if (a != b) res.diff.put(RAM_BASE + o / 4, b);
+        }
+        res.r0 = reg("R0") & 0xFFFFFFFFL;
+        res.r0e = emu.readRegister("R0E").longValue();
+        res.log = new ArrayList<>(log);
+        res.out = rd(OUT);
+        return res;
+    }
+
+    // ---- checks -----------------------------------------------------------------------------
+    private void check(String name, boolean ok, String detail) {
+        if (ok) { passes++; println("PASS " + name); }
+        else { failures++; println("FAIL " + name + " :: " + detail); }
+    }
+    private static String fmt(long w) { return String.format("%08x(%s)", w, w2d(w)); }
+    private static String dump(Result r) {
+        StringBuilder sb = new StringBuilder("R0=" + Long.toHexString(r.r0) + " out=" + fmt(r.out) + " diff={");
+        r.diff.forEach((k, v) -> sb.append(String.format("%06x=%08x ", k, v)));
+        return sb.append("} log=").append(r.log).append(r.error == null ? "" : " ERROR " + r.error).toString();
+    }
+    private void param(int type, long value) { wr(PARAM, type); wr(PARAM + 1, value); }
+    private void expect(String name, Result r, long r0, Map<Long, Long> diff, List<String> mustLog) {
+        boolean ok = r.error == null && r.r0 == r0 && r.diff.equals(new TreeMap<>(diff))
+            && (mustLog == null || r.log.containsAll(mustLog));
+        check(name, ok, dump(r));
+    }
+    private static Map<Long, Long> m(long... kv) {
+        Map<Long, Long> x = new TreeMap<>();
+        for (int i = 0; i < kv.length; i += 2) x.put(kv[i], kv[i + 1] & 0xFFFFFFFFL);
+        return x;
+    }
+    private static List<String> without(List<String> l, String drop) {
+        List<String> x = new ArrayList<>(l); x.removeIf(drop::equals); return x;
+    }
+
+    interface Setup { void run() throws Exception; }
+
+    // run the original and the wrapper (option absent) from identical states and compare all effects
+    private void same(String name, Setup setup, long orig, long wrapper, long... args) throws Exception {
+        reset(0); setup.run(); Result a = call(orig, args);
+        reset(0); setup.run(); Result b = call(wrapper, args);
+        boolean ok = a.error == null && b.error == null && a.r0 == b.r0 && a.out == b.out
+            && a.diff.equals(b.diff) && without(a.log, "probe").equals(without(b.log, "probe"));
+        if (orig == O_FP_GET && a.r0e != b.r0e) ok = false;
+        check("absent " + name, ok, "orig: " + dump(a) + "\n      patch: " + dump(b));
+    }
+
+    @Override public void run() throws Exception {
+        String json = java.nio.file.Files.readString(java.nio.file.Path.of(getScriptArgs()[0]));
+        var mm = java.util.regex.Pattern.compile("\"(\\w+)\":\\s*(\\d+)").matcher(json.substring(json.indexOf("\"symbols\"")));
+        while (mm.find()) sym.put(mm.group(1), Long.parseLong(mm.group(2)));
+        loadRamImage();
+        long F5 = f(5), FM5 = f(-5), F3 = f(3), FM3 = f(-3), F0 = 0x80000000L, VMX = 0x0423CCCDL, VMXN = 0x04DC3333L;
+        long[] meas = new long[5], mtr = new long[5];
+        for (int i = 0; i < 5; i++) { meas[i] = f(4.0 + 0.25 * i); mtr[i] = f(2.0 + 0.125 * i); }
+
+        // ---- 0. emulator self-test on original code --------------------------------------
+        for (int fitted = 0; fitted <= 1; fitted++) {
+            reset(fitted);
+            expect("native active-low relay predicate fitted=" + fitted,
+                call(P_PROBE), fitted, m(), List.of("probe"));
+        }
+        reset(0);
+        Result comp = call(0x0AC0, PARAM, OUT);
+        long text = rd(OUT + 1);
+        StringBuilder reply = new StringBuilder();
+        if (comp.error == null && text == 0x8806DF)
+            for (int i = 0; i < 7; i++) reply.append((char) rd(text + i));
+        check("native COMP ROM? returns A02 A04", comp.error == null && comp.r0 == 0 &&
+            comp.out == 7 && reply.toString().equals("A02 A04") && rd(text + 7) == 0, dump(comp));
+        check("float codec", f(20.475) == VMX && f(-20.475) == VMXN
+            && w2d(F0) == 0.0 && w2d(f(-2)) == -2.0, "codec mismatch " + Long.toHexString(f(-20.475)));
+        reset(0); wr(VSET, f(3.25));
+        Result r = call(O_FP_GET, OUT);
+        check("native FUN_6800 returns VSET", r.error == null && r.out == f(3.25) && ext2d(r.r0e) == 3.25, dump(r));
+        reset(0); r = call(O_FP_SET, F5);
+        expect("native FUN_680A(5.0)", r, 0, m(VSET, F5, VTRIG, F5), List.of("post_5C30", "post_5CB4"));
+        reset(0); r = call(O_FP_SET, f(25));
+        expect("native FUN_680A(25.0) out of range", r, ERR_RANGE, m(), null);
+        reset(0); r = call(O_FP_SET, f(-0.001));
+        expect("native FUN_680A(-0.001) out of range", r, ERR_RANGE, m(), null);
+        reset(0); r = call(O_FP_SET, VMX);
+        expect("native FUN_680A(Vmax) accepted", r, 0, m(VSET, VMX, VTRIG, VMX), null);
+
+        // ---- 1. option absent: identical to A.01.04 -------------------------------------------
+        long[][] scalars = {{NUM, F5}, {NUM, FM5}, {NUM, f(25)}, {NUM, F0}, {KW, 0}, {KW, 1}};
+        for (long[] p : scalars) {
+            String d = (p[0] == KW ? (p[1] == 0 ? "MIN" : "MAX") : String.valueOf(w2d(p[1])));
+            same("VOLT " + d, () -> param((int) p[0], p[1]), O_VOLT, sym("sv_volt_set"), PARAM);
+            same("VOLT:TRIG " + d, () -> param((int) p[0], p[1]), O_VTRIG, sym("sv_vtrig_set"), PARAM);
+            same("VOLT? " + d, () -> { param((int) p[0], p[1]); wr(VSET, f(3)); wr(OUTSTATE, OUT_BASE | BIT23); },
+                O_VOLT_Q, sym("sv_volt_q"), PARAM, OUT);
+            same("VOLT:TRIG? " + d, () -> { param((int) p[0], p[1]); wr(VTRIG, f(2.5)); wr(PEND, 1); },
+                O_VTRIG_Q, sym("sv_vtrig_q"), PARAM, OUT);
+            if (p[0] == NUM) same("front-panel set " + d, () -> { }, O_FP_SET, sym("sv_fp_set"), p[1]);
+        }
+        same("front-panel get", () -> wr(VSET, f(7.5)), O_FP_GET, sym("sv_fp_get"), OUT);
+        reset(0); wr(FP_MINPTR, 0xE41B); r = call(sym("sv_fp_get"), OUT);
+        check("absent front-panel get restores min pointer", r.error == null && rd(FP_MINPTR) == VMIN0, dump(r));
+        for (int armed = 0; armed <= 1; armed++) {
+            final int a = armed;
+            same("trigger armed=" + a, () -> { wr(TRIG_ARMED, a); wr(PEND, 1); wr(VTRIG, f(7.5)); },
+                O_TRIG, sym("sv_trigger"));
+        }
+        for (int pol = 0; pol <= 2; pol += 2) {
+            final int pa = pol;
+            for (int i = 0; i < 5; i++) {
+                final int k = i;
+                for (int pres = 0; pres <= 1; pres++) {
+                    reset(pres); wr(POL_APPLIED, pa); stubValue.put(O_MEAS[k], meas[k]); wr(OUT, 0x12345678);
+                    Result a = call(O_MEAS[k], PARAM, OUT);
+                    reset(pres); wr(POL_APPLIED, pa); stubValue.put(O_MEAS[k], meas[k]); wr(OUT, 0x12345678);
+                    Result b = call(sym("sv_meas_" + MEAS[k]), PARAM, OUT);
+                    check("NORM (@0x1A0F=" + pa + ", option " + pres + ") MEAS:VOLT " + MEAS[k] + " unchanged",
+                        a.error == null && b.error == null && a.r0 == b.r0 && a.out == b.out && a.log.equals(b.log) && a.diff.equals(b.diff),
+                        dump(a) + " / " + dump(b));
+                    reset(pres); wr(POL_APPLIED, pa); stubValue.put(O_MTR[k], mtr[k]);
+                    a = call(O_MTR[k], OUT);
+                    reset(pres); wr(POL_APPLIED, pa); stubValue.put(O_MTR[k], mtr[k]);
+                    b = call(sym("sv_mtr_" + MEAS[k]), OUT);
+                    check("NORM (@0x1A0F=" + pa + ", option " + pres + ") meter " + MEAS[k] + " unchanged",
+                        a.error == null && b.error == null && a.r0e == b.r0e && a.out == b.out && a.log.equals(b.log),
+                        dump(a) + " / " + dump(b));
+                }
+            }
+        }
+
+        for (int pol = 0; pol <= 2; pol += 2) {
+            for (int k = 0; k < 5; k++) {
+                for (int pres = 0; pres <= 1; pres++) {
+                    reset(pres); wr(POL_APPLIED, pol); stubValue.put(O_IMEAS[k], meas[k]); wr(OUT, 0x12345678);
+                    Result a = call(O_IMEAS[k], PARAM, OUT);
+                    reset(pres); wr(POL_APPLIED, pol); stubValue.put(O_IMEAS[k], meas[k]); wr(OUT, 0x12345678);
+                    Result b = call(sym("sv_imeas_" + MEAS[k]), PARAM, OUT);
+                    check("NORM (@0x1A0F=" + pol + ", option " + pres + ") MEAS:CURR " + MEAS[k] + " unchanged",
+                        a.error == null && b.error == null && a.r0 == b.r0 && a.out == b.out && a.log.equals(b.log) && a.diff.equals(b.diff),
+                        dump(a) + " / " + dump(b));
+                }
+            }
+        }
+        for (int k = 0; k < 5; k++)
+            check("current meter object " + MEAS[k] + " -> sv_mtr_" + MEAS[k],
+                rd(I_OBJ[k]) == sym("sv_mtr_" + MEAS[k]), Long.toHexString(rd(I_OBJ[k])));
+
+        // ---- 2. option present: SCPI VOLT -----------------------------------------------------
+        reset(1); param(NUM, FM5); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT -5 -> REV, VSET 5", r, 0, m(OUTSTATE, OUT_BASE | BIT23, VSET, F5, VTRIG, F5),
+            List.of("probe", "irq_enter", "irq_leave", "FUN_680A", "post_5C30", "post_5CB4"));
+        check("VOLT -5 order: commit under IE mask, then FUN_680A",
+            r.log.indexOf("irq_leave") < r.log.indexOf("FUN_680A") && r.log.indexOf("FUN_680A") < r.log.indexOf("post_5C30")
+                && caveWrites.size() == 2 && caveWrites.stream().allMatch(s -> s.endsWith("IE=" + IE_MASKED)),
+            r.log + " " + caveWrites);
+        param(NUM, 0);
+        r = call(sym("sv_volt_q"), PARAM, OUT);
+        check("VOLT? after VOLT -5 -> -5", r.error == null && r.r0 == 0 && r.out == FM5, dump(r));
+        reset(1); wr(OUTSTATE, OUT_BASE | BIT23); wr(VSET, F5); param(NUM, F5); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT +5 from REV -> NORM", r, 0, m(OUTSTATE, OUT_BASE, VTRIG, F5), null);
+        reset(1); wr(OUTSTATE, OUT_BASE | BIT23); wr(VSET, F5); param(NUM, F0); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT 0 from REV -> NORM, VSET 0", r, 0, m(OUTSTATE, OUT_BASE, VSET, F0, VTRIG, F0), null);
+        reset(1); param(KW, 0); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT MIN -> -Vmax: REV, VSET 20.475", r, 0, m(OUTSTATE, OUT_BASE | BIT23, VSET, VMX, VTRIG, VMX), null);
+        reset(1); wr(OUTSTATE, OUT_BASE | BIT23); param(KW, 1); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT MAX -> +Vmax: NORM", r, 0, m(OUTSTATE, OUT_BASE, VSET, VMX, VTRIG, VMX), null);
+        reset(1); param(NUM, VMXN); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT -20.475 (exact) accepted", r, 0, m(OUTSTATE, OUT_BASE | BIT23, VSET, VMX, VTRIG, VMX), null);
+        for (double bad : new double[]{-25, 25, -20.6, 20.6}) {
+            reset(1); param(NUM, f(bad)); r = call(sym("sv_volt_set"), PARAM);
+            expect("VOLT " + bad + " -> -31 (-222), nothing changed", r, ERR_RANGE, m(), null);
+            check("VOLT " + bad + " no event posted", !r.log.contains("post_5CB4") && !r.log.contains("irq_enter"), dump(r));
+        }
+        reset(1); wr(OUTSTATE, OUT_BASE | BIT23 | 0x100); wr(PEND, 5); wr(VTRIG, f(2)); param(NUM, f(4)); r = call(sym("sv_volt_set"), PARAM);
+        expect("VOLT 4 keeps other OUTSTATE bits and a pending VOLT:TRIG", r, 0, m(OUTSTATE, OUT_BASE | 0x100, VSET, f(4)), null);
+
+        // ---- SCPI VOLT? -------------------------------------------------------------------------
+        Object[][] vq = {{OUT_BASE | BIT23, NUM, 0L, FM5}, {OUT_BASE, NUM, 0L, F5}, {OUT_BASE, KW, 0L, VMXN},
+                         {OUT_BASE | BIT23, KW, 1L, VMX}};
+        for (Object[] c : vq) {
+            reset(1); wr(VSET, F5); wr(OUTSTATE, (Long) c[0]); param((Integer) c[1], (Long) c[2]);
+            r = call(sym("sv_volt_q"), PARAM, OUT);
+            check("VOLT? " + ((Integer) c[1] == KW ? ((Long) c[2] == 0 ? "MIN" : "MAX") : "")
+                    + " polarity " + (((Long) c[0] & BIT23) != 0 ? "REV" : "NORM") + " -> " + w2d((Long) c[3]),
+                r.error == null && r.r0 == 0 && r.out == (Long) c[3] && r.diff.isEmpty(), dump(r));
+        }
+
+        // ---- SCPI VOLT:TRIG and VOLT:TRIG? ----------------------------------------------------
+        reset(1); param(NUM, FM3); r = call(sym("sv_vtrig_set"), PARAM);
+        expect("VOLT:TRIG -3 -> VTRIG 3, pending 7 (REV); output untouched", r, 0, m(VTRIG, F3, PEND, 7), null);
+        check("VOLT:TRIG -3 under IE mask, no event", caveWrites.size() == 2 && caveWrites.stream().allMatch(s -> s.endsWith("IE=" + IE_MASKED))
+            && !r.log.contains("post_5CB4"), caveWrites + " " + r.log);
+        reset(1); param(NUM, F3); r = call(sym("sv_vtrig_set"), PARAM);
+        expect("VOLT:TRIG 3 -> pending 5 (NORM)", r, 0, m(VTRIG, F3, PEND, 5), null);
+        reset(1); param(NUM, F0); r = call(sym("sv_vtrig_set"), PARAM);
+        expect("VOLT:TRIG 0 -> pending 5", r, 0, m(VTRIG, F0, PEND, 5), null);
+        reset(1); param(KW, 0); r = call(sym("sv_vtrig_set"), PARAM);
+        expect("VOLT:TRIG MIN -> 20.475 pending 7", r, 0, m(VTRIG, VMX, PEND, 7), null);
+        reset(1); param(NUM, f(-25)); r = call(sym("sv_vtrig_set"), PARAM);
+        expect("VOLT:TRIG -25 -> -31, nothing changed", r, ERR_RANGE, m(), null);
+        Object[][] tq = {{7L, OUT_BASE, -3.0}, {5L, OUT_BASE | BIT23, 3.0}, {0L, OUT_BASE | BIT23, -3.0},
+                         {0L, OUT_BASE, 3.0}, {1L, OUT_BASE | BIT23, -3.0}, {1L, OUT_BASE, 3.0}};
+        for (Object[] c : tq) {
+            reset(1); wr(VTRIG, F3); wr(PEND, (Long) c[0]); wr(OUTSTATE, (Long) c[1]); param(NUM, 0);
+            r = call(sym("sv_vtrig_q"), PARAM, OUT);
+            check("VOLT:TRIG? pending=" + c[0] + " polarity " + (((Long) c[1] & BIT23) != 0 ? "REV" : "NORM") + " -> " + c[2],
+                r.error == null && r.r0 == 0 && r.out == f((Double) c[2]) && r.diff.isEmpty(), dump(r));
+        }
+        reset(1); param(KW, 0); r = call(sym("sv_vtrig_q"), PARAM, OUT);
+        check("VOLT:TRIG? MIN -> -20.475", r.error == null && r.out == VMXN, dump(r));
+
+        // ---- trigger (*TRG, TRIG:IMM, INIT ... ) -----------------------------------------------
+        reset(1); wr(TRIG_ARMED, 1); wr(PEND, 7); wr(VTRIG, F3); wr(VSET, F5); r = call(sym("sv_trigger"));
+        expect("trigger, pending 7 -> REV and VSET 3 committed, pending cleared", r, 0,
+            m(OUTSTATE, OUT_BASE | BIT23, VSET, F3, PEND, 0, TRIG_ARMED, 0), List.of("irq_enter", "irq_leave", "FUN_77CD", "post_5CB4"));
+        check("trigger commit under IE mask before FUN_77CD", caveWrites.size() == 2 && caveWrites.stream().allMatch(s -> s.endsWith("IE=" + IE_MASKED))
+            && r.log.indexOf("irq_leave") < r.log.indexOf("FUN_77CD"), caveWrites + " " + r.log);
+        reset(1); wr(TRIG_ARMED, 1); wr(PEND, 5); wr(VTRIG, F3); wr(VSET, F5); wr(OUTSTATE, OUT_BASE | BIT23 | 0x100);
+        r = call(sym("sv_trigger"));
+        expect("trigger, pending 5 -> NORM (INIT:CONT keeps armed)", r, 0, m(OUTSTATE, OUT_BASE | 0x100, VSET, F3, PEND, 0), null);
+        reset(1); wr(TRIG_ARMED, 0); wr(PEND, 7); wr(VTRIG, F3); wr(VSET, F5); r = call(sym("sv_trigger"));
+        expect("trigger not armed -> nothing applied", r, 0, m(), null);
+        reset(1); wr(TRIG_ARMED, 1); wr(PEND, 1); wr(VTRIG, F3); wr(VSET, F5); wr(OUTSTATE, OUT_BASE | BIT23);
+        r = call(sym("sv_trigger"));
+        expect("trigger, legacy pending 1 -> polarity untouched", r, 0, m(VSET, F3, PEND, 0, TRIG_ARMED, 0), null);
+        check("legacy pending: no critical section in the patch", !r.log.contains("irq_enter"), r.log.toString());
+
+        // ---- MEAS / meter in REV ------------------------------------------------------------------
+        for (int i = 0; i < 5; i++) {
+            reset(1); wr(POL_APPLIED, 1);
+            for (int k = 0; k < 5; k++) { stubValue.put(O_MEAS[k], meas[k]); stubValue.put(O_MTR[k], mtr[k]); }
+            wr(OUT, 0x12345678);
+            r = call(sym("sv_meas_" + MEAS[i]), PARAM, OUT);
+            int j = MIRROR[i];
+            check("REV MEAS:VOLT " + MEAS[i] + " -> -(" + MEAS[j] + ")",
+                r.error == null && r.r0 == 0 && r.out == f(-w2d(meas[j]))
+                    && r.log.equals(List.of("meas_" + MEAS[j] + "(" + Long.toHexString(PARAM) + "," + Long.toHexString(OUT) + ")")),
+                dump(r));
+            r = call(sym("sv_mtr_" + MEAS[i]), OUT);
+            check("REV meter " + MEAS[i] + " -> -(" + MEAS[j] + "), R0 too",
+                r.error == null && r.out == f(-w2d(mtr[j])) && ext2d(r.r0e) == -w2d(mtr[j])
+                    && r.log.equals(List.of("mtr_" + MEAS[j] + "(" + Long.toHexString(OUT) + ")")), dump(r));
+        }
+        for (int i = 0; i < 5; i++) {
+            reset(1); wr(POL_APPLIED, 1);
+            for (int k = 0; k < 5; k++) stubValue.put(O_IMEAS[k], meas[k]);
+            wr(OUT, 0x12345678);
+            r = call(sym("sv_imeas_" + MEAS[i]), PARAM, OUT);
+            int j = MIRROR[i];
+            check("REV MEAS:CURR " + MEAS[i] + " -> -(" + MEAS[j] + ")",
+                r.error == null && r.r0 == 0 && r.out == f(-w2d(meas[j]))
+                    && r.log.equals(List.of("imeas_" + MEAS[j] + "(" + Long.toHexString(PARAM) + "," + Long.toHexString(OUT) + ")")),
+                dump(r));
+        }
+        long SENT = f(9.91e37);
+        reset(1); wr(POL_APPLIED, 1); stubValue.put(O_MEAS[0], SENT); r = call(sym("sv_meas_dc"), PARAM, OUT);
+        check("REV MEAS 9.91e37 sentinel kept", r.error == null && r.out == SENT, dump(r));
+        reset(1); wr(POL_APPLIED, 1); stubValue.put(O_MTR[0], SENT); r = call(sym("sv_mtr_dc"), OUT);
+        check("REV meter 9.91e37 sentinel kept", r.error == null && r.out == SENT, dump(r));
+        reset(1); wr(POL_APPLIED, 1); stubValue.put(O_MEAS[0], F5); stubStatus = 0xFFFFFF1AL; wr(OUT, 0x12345678);
+        r = call(sym("sv_meas_dc"), PARAM, OUT);
+        check("REV MEAS error status passed through, *out untouched", r.error == null && r.r0 == 0xFFFFFF1AL && r.out == 0x12345678, dump(r));
+
+        // ---- front panel ---------------------------------------------------------------------------
+        reset(1); wr(VSET, F5); wr(OUTSTATE, OUT_BASE | BIT23); r = call(sym("sv_fp_get"), OUT);
+        check("front-panel get REV -> -5, min pointer -> -Vmax in ROM",
+            r.error == null && r.out == FM5 && ext2d(r.r0e) == -5.0 && rd(FP_MINPTR) == sym("vtab") + 1 && rd(sym("vtab") + 1) == VMXN
+                && r.diff.equals(m(FP_MINPTR, sym("vtab") + 1)), dump(r));
+        reset(1); wr(VSET, F5); r = call(sym("sv_fp_get"), OUT);
+        check("front-panel get NORM -> +5", r.error == null && r.out == F5, dump(r));
+        reset(1); wr(VMAX, f(30)); r = call(sym("sv_fp_get"), OUT);
+        check("front-panel get, Vmax not in vtab -> min pointer 0x881B59 (0 V)", r.error == null && rd(FP_MINPTR) == VMIN0, dump(r));
+        Set<Long> modelVmax = new TreeSet<>();
+        for (int i = 0; i < 8; i++) modelVmax.add(rd(rd(MODELS + 6L * i + 4) + 6));
+        for (long vm : modelVmax) {
+            reset(1); wr(VMAX, vm); r = call(sym("sv_fp_get"), OUT);
+            long ptr = rd(FP_MINPTR);
+            check("model Vmax " + w2d(vm) + " -> min pointer " + Long.toHexString(ptr) + " = " + w2d(rd(ptr)),
+                r.error == null && ptr >= sym("vtab") && ptr < sym("sv_end") && w2d(rd(ptr)) == -w2d(vm), dump(r));
+            param(NUM, f(-w2d(vm)));
+            r = call(sym("sv_volt_set"), PARAM);
+            expect("model VOLT -Vmax " + w2d(vm), r, 0, m(VSET, vm, VTRIG, vm, OUTSTATE, OUT_BASE | BIT23), null);
+            param(NUM, f(-w2d(vm) - 1.0));
+            r = call(sym("sv_volt_set"), PARAM);
+            expect("model VOLT below -Vmax " + w2d(vm), r, ERR_RANGE, m(), null);
+        }
+        reset(1); r = call(sym("sv_fp_set"), FM5);
+        expect("front-panel set -5 -> REV, VSET 5", r, 0, m(OUTSTATE, OUT_BASE | BIT23, VSET, F5, VTRIG, F5), List.of("post_5C30", "post_5CB4"));
+        reset(1); r = call(sym("sv_fp_set"), f(-21));
+        expect("front-panel set -21 -> -31, nothing changed", r, ERR_RANGE, m(), null);
+        // knob/arrow sequence across zero: +0.1 -> -0.1 -> 0.0 (|f(-0.1)| == f(0.1) exactly in TI format)
+        reset(1); wr(VSET, f(0.1)); wr(VTRIG, f(0.1)); r = call(sym("sv_fp_set"), f(-0.1));
+        expect("front-panel step +0.1 -> -0.1: REV, VSET/VTRIG stay 0.1", r, 0, m(OUTSTATE, OUT_BASE | BIT23), List.of("post_5C30", "post_5CB4"));
+        check("front-panel step +0.1 -> -0.1: VSET reads 0.1", rd(VSET) == f(0.1) && rd(VTRIG) == f(0.1), dump(r));
+        r = call(sym("sv_fp_get"), OUT);
+        check("front-panel get after step shows -0.1", r.error == null && r.out == f(-0.1) && ext2d(r.r0e) == w2d(f(-0.1)), dump(r));
+        reset(1); wr(OUTSTATE, OUT_BASE | BIT23); wr(VSET, f(0.1)); wr(VTRIG, f(0.1)); r = call(sym("sv_fp_set"), F0);
+        expect("front-panel step -0.1 -> 0.0: NORM, VSET 0", r, 0, m(OUTSTATE, OUT_BASE, VSET, F0, VTRIG, F0), List.of("post_5C30", "post_5CB4"));
+
+        for (int pol : new int[]{0, 1}) for (int staged : new int[]{0, 1}) {
+            reset(1); wr(OUTSTATE, OUT_BASE | (pol * BIT23)); wr(VSET, F5);
+            param(NUM, staged == 0 ? F3 : FM3); r = call(sym("sv_vtrig_set"), PARAM);
+            long slot = rd(0x881B20) + 0x44 + 16;   // *SAV 1
+            long[] record = new long[16];
+            for (int i = 0; i < 16; i++) record[i] = rd(VSET + i);
+            if (pol != staged) record[1] = FM3;
+            r = call(0x61FE, 1);
+            boolean exact = r.error == null && rd(VTRIG) == F3;
+            for (int i = 0; i < 16; i++) exact &= rd(slot + i) == record[i];
+            check("save complete record " + pol + "/" + staged, exact, dump(r));
+            wr(TRIG_ARMED, 1); wr(VSET, F0);
+            r = call(0x61B1, slot);
+            check("recall idle " + pol + "/" + staged, r.error == null && rd(VSET) == F5 &&
+                rd(TRIG_ARMED) == 0 && rd(PEND) == 0, dump(r));
+            param(NUM, 0); r = call(sym("sv_vtrig_q"), PARAM, OUT);
+            check("recalled VOLT:TRIG? " + pol + "/" + staged,
+                r.error == null && r.out == (staged == 0 ? F3 : FM3), dump(r));
+            r = call(0x61FE, 2);
+            check("re-save idle sign " + pol + "/" + staged, r.error == null && rd(slot + 17) == record[1], dump(r));
+            if (pol != staged) {
+                present = 0; r = call(0x61B1, slot);
+                check("absent recall of marked slot " + pol, r.error == null && rd(VTRIG) == F3 &&
+                    rd(PEND) == 0, dump(r));
+            }
+        }
+        // ---- summary -------------------------------------------------------------------------------
+        println("INFO return-address corrections (CALL pushes inst_next in byte units): " + retFixes);
+        println("INFO memory faults: " + (faults.isEmpty() ? "none" : faults.toString()));
+        if (!faults.isEmpty()) failures++;
+        if (emu != null) emu.dispose();
+        println(String.format("RESULT %s (%d passed, %d failed)", failures == 0 ? "PASS" : "FAIL", passes, failures));
+        if (failures != 0) throw new IllegalStateException(failures + " emulation failures");
+    }
+}

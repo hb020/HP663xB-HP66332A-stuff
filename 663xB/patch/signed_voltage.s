@@ -6,6 +6,8 @@
 ;     v <  0  -> polarity REV  (bit 23 of @0x1B1F = 1), magnitude |v| programmed
 ;     v >= 0  -> polarity NORM (bit 23 of @0x1B1F = 0)
 ; Without the option, voltage programming uses the stock unsigned handlers.
+; Scalar voltage and current readings and the panel meter are negated while the
+; relays are applied in REV, so they report terminal polarity.
 ;
 ; Target : TMS320C32, GNU binutils tic4x-coff (as -mcpu=32), linked at 0xE300
 ;          (zero-filled ROM 0xE2C7..0xFFFF). Built and spliced by build_a0204.py,
@@ -29,6 +31,11 @@
 ;   0x2094  0x540D  MEAS:VOLT:MIN?       -> sv_meas_min
 ;   0x20C1  0x538F  MEAS:VOLT:HIGH?      -> sv_meas_high
 ;   0x20B2  0x53B9  MEAS:VOLT:LOW?       -> sv_meas_low
+;   0x2144  0x523D  MEAS:CURR?           -> sv_imeas_dc
+;   0x2108  0x52E6  MEAS:CURR:MAX?       -> sv_imeas_max
+;   0x20F9  0x5310  MEAS:CURR:MIN?       -> sv_imeas_min
+;   0x2126  0x5292  MEAS:CURR:HIGH?      -> sv_imeas_high
+;   0x2117  0x52BC  MEAS:CURR:LOW?       -> sv_imeas_low
 ;   0xC00B  0x6800  .cinit front-panel VOLT getter  -> sv_fp_get
 ;   0xC00C  0x680A  .cinit front-panel VOLT setter  -> sv_fp_set
 ;   0xBD25  0x3194  .cinit meter V getter           -> sv_mtr_dc
@@ -36,6 +43,13 @@
 ;   0xBD39  0x31DF  .cinit meter V MIN getter       -> sv_mtr_min
 ;   0xBD43  0x31B2  .cinit meter V HIGH getter      -> sv_mtr_high
 ;   0xBD4D  0x31C1  .cinit meter V LOW getter       -> sv_mtr_low
+;   0xBD26  0x3194  .cinit meter I getter           -> sv_mtr_dc
+;   0xBD2A  0x31D0  .cinit meter I MAX getter       -> sv_mtr_max
+;   0xBD34  0x31DF  .cinit meter I MIN getter       -> sv_mtr_min
+;   0xBD3E  0x31B2  .cinit meter I HIGH getter      -> sv_mtr_high
+;   0xBD48  0x31C1  .cinit meter I LOW getter       -> sv_mtr_low
+;   (voltage and current meter objects share the getters; only the acquired
+;    channel differs)
 ;   0x6209/61C6: snapshot saved state / finish restoring it
 ; =============================================================================
 
@@ -58,6 +72,11 @@
         .set    ORIG_MEAS_LOW,  0x53B9
         .set    ORIG_MEAS_MAX,  0x53E3
         .set    ORIG_MEAS_MIN,  0x540D
+        .set    ORIG_IMEAS_DC,  0x523D
+        .set    ORIG_IMEAS_HIGH,0x5292
+        .set    ORIG_IMEAS_LOW, 0x52BC
+        .set    ORIG_IMEAS_MAX, 0x52E6
+        .set    ORIG_IMEAS_MIN, 0x5310
         .set    ORIG_MTR_DC,    0x3194
         .set    ORIG_MTR_HIGH,  0x31B2
         .set    ORIG_MTR_LOW,   0x31C1
@@ -273,6 +292,27 @@ sv_meas_high:
 sv_meas_low:
         ldi     ORIG_MEAS_LOW,r1
         ldi     ORIG_MEAS_HIGH,r2
+        b       sv_meas_common
+; MEASure:CURRent DC, MAX, MIN, HIGH, LOW: same frame, same treatment.
+sv_imeas_dc:
+        ldi     ORIG_IMEAS_DC,r1
+        ldi     ORIG_IMEAS_DC,r2
+        b       sv_meas_common
+sv_imeas_max:
+        ldi     ORIG_IMEAS_MAX,r1
+        ldi     ORIG_IMEAS_MIN,r2
+        b       sv_meas_common
+sv_imeas_min:
+        ldi     ORIG_IMEAS_MIN,r1
+        ldi     ORIG_IMEAS_MAX,r2
+        b       sv_meas_common
+sv_imeas_high:
+        ldi     ORIG_IMEAS_HIGH,r1
+        ldi     ORIG_IMEAS_LOW,r2
+        b       sv_meas_common
+sv_imeas_low:
+        ldi     ORIG_IMEAS_LOW,r1
+        ldi     ORIG_IMEAS_HIGH,r2
 sv_meas_common:                         ; R1 = original, R2 = mirrored original
         ldi     @POL_APPLIED,r0
         cmpi    1,r0

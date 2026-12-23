@@ -137,7 +137,7 @@ Before the swap, use [getnvram.py](getnvram.py) to export all five sections.
 After first boot, export again **in a different directory** so the second
 dump does not overwrite the first, then compare the binary dumps. Do not run
 `ROMUPD` or `EEINIT` as part of the swap: these are [NVRAM service
-operations](66332A/analysis/ROM_PATCHING.md#what-romupd-and-eeinit-do), not
+operations](ROM_PATCHING.md#what-romupd-and-eeinit-do), not
 firmware installation steps.
 
 The saved-state caveat applies on **downgrade**, not upgrade. If a preset

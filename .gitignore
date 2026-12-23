@@ -1,7 +1,8 @@
 */analysis/**
+!*/analysis/README.md
 663xB/HP663xB.rep/**
 66332A/HP66332A.rep/**
-*/patch/verify/**
+663xB/patch/verify/results/**
 */patch/build/**
 *.gpr
 66332A/notes/**
