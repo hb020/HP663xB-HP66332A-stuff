@@ -11,7 +11,7 @@ Open [HP66332A.gpr](../HP66332A.gpr) in **Ghidra 12.2** (`File > Open Project`),
 | [Fallback p-code](fallback.pcode) | Ghidra's intermediate representation for functions that did not finish in the C decompiler. This is not C. |
 | [Strings](strings.tsv) / [diagnostic catalog](diagnostics.tsv) | The first lists candidate printable word strings; the second contains actual code-to-message associations used at runtime. |
 | [SCPI command traces](../../SCPI.md) | How `*OPT?` is dispatched, which NVRAM word it reports, and how the reply is formatted. |
-| [Output and relay handling](../../OUTPUT_HANDLING.md) | How Relay Option 760 presence is probed over the serial link, and how `OUTPut`, COMP, front-panel and sequencer code use it. Also the [A.02.03 patch](../../OUTPUT_HANDLING.md#signed-voltage--relay-polarity-firmware-a0203): a signed voltage selects the relay polarity when the option is fitted. |
+| [Output and relay handling](../../OUTPUT_HANDLING.md) | How Relay Option 760 presence is probed over the serial link, and how `OUTPut`, COMP, front-panel and sequencer code use it. Also the [A.02.03 patch](../../OUTPUT_HANDLING.md#signed-voltage--relay-polarity-firmware-a0203): in `OUTP:REL:POL AUTO` mode a signed voltage selects the relay polarity when the option is fitted. |
 
 **Coverage:** 35,196 instructions at ROM addresses and 239 at relocated RAM addresses; 1,044 function entries. Ghidra emitted C-like output for 993. For the other 51, the normal pass timed out and the fallback produced normalized p-code for all 51. As an integrity check, the SHA-256 computed over the listing's raw-word column (with the erased tail) matches the supplied image. This confirms that no address was skipped or duplicated; it does not check the accuracy of every inferred instruction or type.
 
@@ -82,7 +82,7 @@ Original SHA-256: `187d6ec1519be3da28678c3fdec4fd9eba6dbb97b11d05023873309e495fc
 
 ### Firmware A.02.03 patch
 
-[`../patch/`](../patch) builds [`66332A-A.02.03.BIN`](../66332A-A.02.03.BIN) from the original image. With Relay Option 760 fitted, the sign of the programmed voltage selects the relay polarity; without the option, behaviour is unchanged. The patched image was never programmed into a device.
+[`../patch/`](../patch) builds [`66332A-A.02.03.BIN`](../66332A-A.02.03.BIN) from the original image. With Relay Option 760 fitted and `OUTP:REL:POL AUTO` selected (stored in CONFIG bit 10, see [relay_mode.inc](../../common/relay_mode.inc)), the sign of the programmed voltage selects the relay polarity; in manual mode (`NORM`/`REV`) or without the option, behaviour is unchanged. The patched image was never programmed into a device.
 
 | Path | Content |
 |---|---|

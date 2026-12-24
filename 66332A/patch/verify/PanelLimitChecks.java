@@ -4,6 +4,7 @@ import java.util.function.DoubleToLongFunction;
 abstract class PanelLimitChecks extends GhidraScript {
     protected abstract long rd(long word);
     protected abstract void wr(long word, long value);
+    // option 0: Relay Option 760 absent; 1: present, AUTO; 2: present, manual (stock unsigned)
     protected abstract void reset(int option);
     protected abstract long sym(String symbol);
     protected abstract long invoke(long entry, long... args) throws Exception;
@@ -19,7 +20,8 @@ abstract class PanelLimitChecks extends GhidraScript {
         long zero = encode.applyAsLong(0), neg = encode.applyAsLong(-2);
         long one = encode.applyAsLong(1), two = encode.applyAsLong(2);
         long five = encode.applyAsLong(5), six = encode.applyAsLong(6);
-        for (int option : new int[]{0, 1}) {
+        for (int option : new int[]{0, 1, 2}) {
+            boolean signed = option == 1;
             reset(option);
             long menu = rd(menuTable), lo = rd(menu + 2), hi = rd(menu + 3);
             String tag = "VLIM option=" + option + ": ";
@@ -28,14 +30,14 @@ abstract class PanelLimitChecks extends GhidraScript {
             check(tag + "Protect list and availability",
                 rd(menu + 4) == 0 && invoke(avail, lo) == 1 && invoke(avail, hi) == 1, "");
             invoke(editor, lo, 0, scratch);
-            check(tag + "default lower bound", rd(edit) == (option == 0 ? zero : 0x04dc3333), "");
+            check(tag + "default lower bound", rd(edit) == (signed ? 0x04dc3333 : zero), "");
             wr(edit, neg);
             invoke(editor, lo, 3, scratch);
-            check(tag + "signed/unsigned limit entry", rd(edit) == (option == 0 ? zero : neg)
-                && rd(flash) == (option == 0 ? 1 : 0), "");
+            check(tag + "signed/unsigned limit entry", rd(edit) == (signed ? neg : zero)
+                && rd(flash) == (signed ? 0 : 1), "");
             wr(edit, five);
             invoke(editor, hi, 3, scratch);
-            if (option != 0) {
+            if (signed) {
                 wr(edit, encode.applyAsLong(-4));
                 invoke(editor, volt, 3, scratch);
                 check(tag + "lower clamp programs signed REV", rd(vset) == two && rd(edit) == neg
@@ -123,8 +125,8 @@ abstract class PanelLimitChecks extends GhidraScript {
             check(tag + "in-window recall keeps both limits", rd(0x8832f8) == 3, "");
             wr(slot + 15, rd(slot + 15) | 0x800000);
             invoke(recall, slot);
-            check(tag + "recall interprets the restored polarity only with the option",
-                rd(0x8832f8) == (option == 0 ? 3 : 0), "");
+            check(tag + "recall interprets the restored polarity only in AUTO with the option",
+                rd(0x8832f8) == (signed ? 0 : 3), "");
             wr(edit, two);
             invoke(editor, hi, 3, scratch);
             invoke(editor, lo, 3, scratch);

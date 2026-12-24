@@ -32,6 +32,9 @@ public class EmulateA0204 extends PanelLimitChecks {
         PEND = 0x881CDA, IEMASK = 0x881D69, FP_MINPTR = 0x881B61, VMIN0 = 0x881B59, MODELS = 0x8803F7;
     static final long STACK = 0x8C0000, PARAM = 0x8D0000, OUT = 0x8D0010, RET_MAGIC = 0xFFF0;
     static final long IE_RUN = 0x0007, IE_MASKED = 0x0001;
+    static final long CONFIG = 0x880466, CONFIG_WORD = 0x3F, POL_TABLE = 0x880103, POL_MENU = 0x8819ED;
+    static final long LIM_ACTIVE = 0x8832F8, LIM_FLASH = 0x8832FD;
+    static final long NV_LOCK = 0x9B47, NV_UNLOCK = 0x9B7D, NV_WRITE = 0x2B37, NV_CHECKSUM = 0x2B9E;
     static final long BIT23 = 1L << 23, OUT_BASE = 0x25;
     static final int NUM = 1, KW = 2;      // parameter types: anything but 2 is numeric
     static final long ERR_RANGE = 0xFFFFFFE1L;  // -31
@@ -55,6 +58,7 @@ public class EmulateA0204 extends PanelLimitChecks {
     private byte[] ramImage;
     private EmulatorHelper emu;
     private int present;
+    private long autoMask;                  // 1 << AUTO_BIT, read from relay_mode.inc
     private final List<String> log = new ArrayList<>();
     private final List<String> caveWrites = new ArrayList<>();
     private final Set<String> faults = new TreeSet<>();
@@ -189,7 +193,10 @@ public class EmulateA0204 extends PanelLimitChecks {
     }
 
     // ---- fresh machine state --------------------------------------------------------------
-    protected void reset(int optionPresent) {
+    // option 0: Relay Option 760 absent, AUTO stored; 1: present, AUTO; 2: present, manual
+    protected void reset(int option) { resetMode(option == 0 ? 0 : 1, option != 2); }
+
+    private void resetMode(int optionPresent, boolean auto) {
         if (emu != null) emu.dispose();
         emu = new EmulatorHelper(currentProgram);
         emu.setMemoryFaultHandler(new MemoryFaultHandler() {
@@ -221,6 +228,7 @@ public class EmulateA0204 extends PanelLimitChecks {
         wr(OUTSTATE, OUT_BASE);
         wr(IEMASK, IE_MASKED);
         wr(POL_APPLIED, 0); wr(TRIG_ARMED, 0); wr(PEND, 0); wr(PEND2, 0);
+        wr(CONFIG, auto ? rd(CONFIG) | autoMask : rd(CONFIG) & ~autoMask);
         setReg("DP", 0x88); setReg("SP", STACK); setReg("IE", IE_RUN); setReg("GIE", 1); setReg("ST", 0);
         setReg("R4", 0x44444444L); setReg("R5", 0x55555555L);
         emu.writeRegister("R6E", BigInteger.valueOf(ldf32(f(6.5))));
@@ -247,6 +255,10 @@ public class EmulateA0204 extends PanelLimitChecks {
         else if (p == 0x5862) log.add("post inhibit during reset");
         else if (p == 0xb4a5) setReg("R0", (int) reg("R0") / (int) reg("R1"));
         else if (p == 0xb52f) setReg("R0", (int) reg("R0") % (int) reg("R1"));
+        else if (p == NV_LOCK || p == NV_UNLOCK || p == NV_WRITE || p == NV_CHECKSUM) {
+            log.add(String.format("nv_%04x(%x,%x,%x)", p, rd(sp - 1), rd(sp - 2), rd(sp - 3)));
+            setReg("R0", 0);
+        }
         else if (STATE_IO.contains(p)) setReg("R0", 0);
         else {
             for (int i = 0; i < 5; i++) {
@@ -390,19 +402,37 @@ public class EmulateA0204 extends PanelLimitChecks {
     interface Setup { void run() throws Exception; }
 
     // run the original and the wrapper (option absent) from identical states and compare all effects
+    // in every configuration that must behave as stock: option absent (AUTO stored or not), manual mode
     private void same(String name, Setup setup, long orig, long wrapper, long... args) throws Exception {
-        reset(0); setup.run(); Result a = call(orig, args);
-        reset(0); setup.run(); Result b = call(wrapper, args);
-        boolean ok = a.error == null && b.error == null && a.r0 == b.r0 && a.out == b.out
-            && a.diff.equals(b.diff) && without(a.log, "probe").equals(without(b.log, "probe"));
-        if (orig == O_FP_GET && a.r0e != b.r0e) ok = false;
-        check("absent " + name, ok, "orig: " + dump(a) + "\n      patch: " + dump(b));
+        String[] tags = {"absent", "absent manual", "manual"};
+        int[][] cfg = {{0, 1}, {0, 0}, {1, 0}};
+        for (int c = 0; c < 3; c++) {
+            resetMode(cfg[c][0], cfg[c][1] != 0); setup.run(); Result a = call(orig, args);
+            resetMode(cfg[c][0], cfg[c][1] != 0); setup.run(); Result b = call(wrapper, args);
+            boolean ok = a.error == null && b.error == null && a.r0 == b.r0 && a.out == b.out
+                && a.diff.equals(b.diff) && without(a.log, "probe").equals(without(b.log, "probe"));
+            if (orig == O_FP_GET && a.r0e != b.r0e) ok = false;
+            check(tags[c] + " " + name, ok, "orig: " + dump(a) + "\n      patch: " + dump(b));
+        }
+    }
+
+    private String romString(long a) {
+        StringBuilder sb = new StringBuilder();
+        for (long w; (w = rd(a)) != 0; a++) sb.append((char) w);
+        return sb.toString();
     }
 
     @Override public void run() throws Exception {
         String json = java.nio.file.Files.readString(java.nio.file.Path.of(getScriptArgs()[0]));
         var mm = java.util.regex.Pattern.compile("\"(\\w+)\":\\s*(\\d+)").matcher(json.substring(json.indexOf("\"symbols\"")));
         while (mm.find()) sym.put(mm.group(1), Long.parseLong(mm.group(2)));
+        var inc = java.nio.file.Path.of(getScriptArgs()[0]).toAbsolutePath().getParent()
+            .resolve("../../../common/relay_mode.inc").normalize();
+        var bm = java.util.regex.Pattern.compile("(?m)^\\s*\\.set\\s+AUTO_BIT\\s*,\\s*(\\d+)")
+            .matcher(java.nio.file.Files.readString(inc));
+        if (!bm.find()) throw new IllegalStateException("AUTO_BIT not found in " + inc);
+        autoMask = 1L << Integer.parseInt(bm.group(1));
+        println("INFO AUTO_BIT " + bm.group(1) + " (" + inc.getFileName() + ")");
         loadRamImage();
         long F5 = f(5), FM5 = f(-5), F3 = f(3), FM3 = f(-3), F0 = 0x80000000L, VMX = 0x0423CCCDL, VMXN = 0x04DC3333L;
         long[] meas = new long[5], mtr = new long[5];
@@ -674,6 +704,7 @@ public class EmulateA0204 extends PanelLimitChecks {
                     rd(PEND) == 0, dump(r));
             }
         }
+        relayMode(meas, mtr);
         panelLimits(false, EmulateA0204::f);
         // ---- summary -------------------------------------------------------------------------------
         println("INFO return-address corrections (CALL pushes inst_next in byte units): " + retFixes);
@@ -682,5 +713,127 @@ public class EmulateA0204 extends PanelLimitChecks {
         if (emu != null) emu.dispose();
         println(String.format("RESULT %s (%d passed, %d failed)", failures == 0 ? "PASS" : "FAIL", passes, failures));
         if (failures != 0) throw new IllegalStateException(failures + " emulation failures");
+    }
+
+    // ---- OUTP:REL:POL NORM|REV|AUTO and the persistent AUTO preference ---------------------------
+    private void relayMode(long[] meas, long[] mtr) throws Exception {
+        long F3 = f(3), FM3 = f(-3), F5 = f(5), FM5 = f(-5);
+        long ERR_HW = 0xFFFFFFDDL;   // -35, stock "Hardware missing"
+        reset(1);
+        long cfgAuto = rd(CONFIG), cfgManual = cfgAuto & ~autoMask;
+        check("cinit choice table -> pol_sstr / pol_vals",
+            rd(POL_TABLE) == sym("pol_sstr") && rd(POL_TABLE + 1) == sym("pol_vals"), Long.toHexString(rd(POL_TABLE)));
+        check("cinit panel RELAY polarity object -> sv_pol_mget / sv_pol_apply",
+            rd(POL_MENU) == sym("sv_pol_mget") && rd(POL_MENU + 1) == sym("sv_pol_apply"), "");
+        String[] keys = new String[3];
+        for (int i = 0; i < 3; i++) keys[i] = romString(rd(sym("pol_sstr") + i));
+        check("parser keywords NORM/REV/AUTO with values 0/1/2",
+            keys[0].equals("NORM") && keys[1].equals("REV") && keys[2].equals("AUTO") && rd(sym("pol_sstr") + 3) == 0
+                && rd(sym("pol_vals")) == 0 && rd(sym("pol_vals") + 1) == 1 && rd(sym("pol_vals") + 2) == 2,
+            String.join(",", keys));
+        String[] answers = {"NORM", "REV", "AUTO_NORM", "AUTO_REV"};
+        boolean qok = rd(sym("pol_qdesc")) == sym("pol_qstr") && rd(sym("pol_qdesc") + 1) == 0 && rd(sym("pol_qstr") + 4) == 0;
+        for (int i = 0; i < 4; i++) qok &= romString(rd(sym("pol_qstr") + i)).equals(answers[i]);
+        check("query strings NORM/REV/AUTO_NORM/AUTO_REV", qok, "");
+
+        // queries
+        for (int auto = 0; auto <= 1; auto++) for (int rev = 0; rev <= 1; rev++) {
+            reset(auto == 1 ? 1 : 2); wr(OUTSTATE, OUT_BASE | (rev * BIT23)); wr(OUT, 0x12345678);
+            Result r = call(sym("sv_pol_q"), PARAM, OUT);
+            check("OUTP:REL:POL? -> " + answers[2 * auto + rev], r.error == null && r.r0 == 0
+                && r.out == 2 * auto + rev && r.diff.isEmpty(), dump(r));
+            r = call(sym("sv_pol_mget"), OUT);
+            check("panel RELAY polarity index " + (auto == 1 ? 2 : rev), r.error == null && r.out == (auto == 1 ? 2 : rev)
+                && r.r0 == r.out && r.diff.isEmpty(), dump(r));
+        }
+        // option absent: setter and query are stock "Hardware missing", nothing stored
+        for (int sel = 0; sel <= 2; sel++) {
+            for (int auto = 0; auto <= 1; auto++) {
+                resetMode(0, auto == 1); wr(PARAM + 1, sel);
+                Result r = call(sym("sv_pol_set"), PARAM);
+                expect("absent OUTP:REL:POL " + keys[sel] + (auto == 1 ? " (AUTO stored)" : "") + " -> -35, nothing changed",
+                    r, ERR_HW, m(), null);
+            }
+        }
+        reset(0); wr(OUT, 0x12345678);
+        Result r = call(sym("sv_pol_q"), PARAM, OUT);
+        check("absent OUTP:REL:POL? -> -35, no answer", r.error == null && r.r0 == ERR_HW && r.out == 0x12345678, dump(r));
+        reset(0); r = call(0x5997, PARAM, OUT);
+        check("stock OUTP:REL:POL? absent also -35", r.error == null && r.r0 == ERR_HW, dump(r));
+
+        // manual -> AUTO: one CONFIG word write and checksum under the NVRAM lock, limits cleared
+        String nvWrite = String.format("nv_%04x(%x,%x,%x)", NV_WRITE, CONFIG_WORD - 1, CONFIG - 1, 2);
+        reset(2); wr(OUTSTATE, OUT_BASE | BIT23); wr(LIM_ACTIVE, 3); wr(LIM_FLASH, 1); wr(PARAM + 1, 2);
+        r = call(sym("sv_pol_set"), PARAM);
+        List<String> nv = r.log.stream().filter(x -> x.startsWith("nv_")).toList();
+        expect("manual -> AUTO: only CONFIG bit set, polarity kept, limits cleared", r, 0,
+            m(CONFIG, cfgAuto, LIM_ACTIVE, 0, LIM_FLASH, 0), null);
+        check("manual -> AUTO: lock, pair write of CONFIG, checksum, unlock; no sequencer post",
+            nv.size() == 4 && nv.get(0).startsWith(String.format("nv_%04x(4,0,", NV_LOCK))
+                && nv.get(1).equals(nvWrite)
+                && nv.get(2).startsWith(String.format("nv_%04x(%x,", NV_CHECKSUM, CONFIG_WORD - 1))
+                && nv.get(3).startsWith(String.format("nv_%04x(4,", NV_UNLOCK))
+                && !r.log.contains("post_5CB4"), r.log.toString());
+        check("only bit " + Long.numberOfTrailingZeros(autoMask) + " differs", (cfgAuto ^ cfgManual) == autoMask, "");
+        // repeated selections: no EEPROM write, no side effects
+        reset(1); wr(LIM_ACTIVE, 3); wr(PARAM + 1, 2);
+        r = call(sym("sv_pol_set"), PARAM);
+        expect("AUTO -> AUTO: no write, limits kept", r, 0, m(), null);
+        check("AUTO -> AUTO: no NVRAM access", r.log.stream().noneMatch(x -> x.startsWith("nv_")), r.log.toString());
+        reset(2); wr(LIM_ACTIVE, 3); wr(PARAM + 1, 1);
+        r = call(sym("sv_pol_set"), PARAM);
+        expect("manual REV: stock setter only", r, 0, m(OUTSTATE, OUT_BASE | BIT23), List.of("post_5CB4"));
+        check("manual REV: no NVRAM access", r.log.stream().noneMatch(x -> x.startsWith("nv_")), r.log.toString());
+        reset(2); wr(PARAM + 1, 1); Result stock = call(0x598B, PARAM);
+        reset(2); wr(PARAM + 1, 1); r = call(sym("sv_pol_set"), PARAM);
+        check("manual REV equals stock OUTP:REL:POL REV", r.error == null && stock.error == null && r.r0 == stock.r0
+            && r.diff.equals(stock.diff) && without(r.log, "probe").equals(without(stock.log, "probe")),
+            dump(stock) + " / " + dump(r));
+        // AUTO -> NORM/REV: leaves AUTO, programs the polarity, signed trigger data back to stock magnitudes
+        for (int sel = 0; sel <= 1; sel++) {
+            reset(1); wr(OUTSTATE, OUT_BASE | ((1 - sel) * BIT23)); wr(PEND, 7); wr(VTRIG, F3); wr(LIM_ACTIVE, 3);
+            wr(PARAM + 1, sel);
+            r = call(sym("sv_pol_set"), PARAM);
+            expect("AUTO -> " + keys[sel] + ": manual, polarity programmed, pending 7 -> 1", r, 0,
+                m(CONFIG, cfgManual, OUTSTATE, OUT_BASE | (sel * BIT23), PEND, 1, LIM_ACTIVE, 0), List.of("post_5CB4"));
+            check("AUTO -> " + keys[sel] + ": trigger metadata under IE mask",
+                r.log.indexOf("irq_enter") >= 0 && r.log.indexOf("irq_enter") < r.log.indexOf("irq_leave"), r.log.toString());
+        }
+        reset(1); wr(PEND, 0); wr(VTRIG, FM3); wr(PARAM + 1, 0);
+        r = call(sym("sv_pol_set"), PARAM);
+        expect("AUTO -> NORM: recalled opposite-sign VTRIG marker -> magnitude", r, 0,
+            m(CONFIG, cfgManual, VTRIG, F3), null);
+        reset(1); wr(PEND, 1); wr(VTRIG, F3); wr(PARAM + 1, 0);
+        r = call(sym("sv_pol_set"), PARAM);
+        expect("AUTO -> NORM: stock pending 1 kept", r, 0, m(CONFIG, cfgManual), null);
+        // panel setter index and the COMP POL entry (same routine, sel 0/1)
+        reset(2); r = call(sym("sv_pol_apply"), 2);
+        expect("panel RELAY polarity AUTO", r, 0, m(CONFIG, cfgAuto), null);
+        reset(1); r = call(sym("sv_pol_apply"), 1);
+        expect("COMP POL / panel REV from AUTO -> manual REV", r, 0, m(CONFIG, cfgManual, OUTSTATE, OUT_BASE | BIT23), null);
+        resetMode(0, true); r = call(sym("sv_pol_apply"), 1);
+        expect("panel / COMP POL absent -> -35", r, ERR_HW, m(), null);
+
+        // manual: VOLT keeps polarity and the stock range
+        reset(2); wr(OUTSTATE, OUT_BASE | BIT23); param(NUM, F5);
+        r = call(sym("sv_volt_set"), PARAM);
+        expect("manual REV + VOLT 5: polarity stays REV", r, 0, m(VSET, F5, VTRIG, F5), null);
+        reset(2); param(NUM, FM5);
+        r = call(sym("sv_volt_set"), PARAM);
+        expect("manual VOLT -5 -> -31 (stock)", r, ERR_RANGE, m(), null);
+        // manual: readings and meter are stock even in REV
+        for (int k = 0; k < 5; k++) {
+            reset(2); wr(POL_APPLIED, 1); stubValue.put(O_MEAS[k], meas[k]); stubValue.put(O_IMEAS[k], meas[k]);
+            stubValue.put(O_MTR[k], mtr[k]); wr(OUT, 0x12345678);
+            r = call(sym("sv_meas_" + MEAS[k]), PARAM, OUT);
+            check("manual REV MEAS:VOLT " + MEAS[k] + " unsigned", r.error == null && r.r0 == 0 && r.out == meas[k]
+                && r.log.equals(List.of("meas_" + MEAS[k] + "(" + Long.toHexString(PARAM) + "," + Long.toHexString(OUT) + ")")), dump(r));
+            r = call(sym("sv_imeas_" + MEAS[k]), PARAM, OUT);
+            check("manual REV MEAS:CURR " + MEAS[k] + " unsigned", r.error == null && r.r0 == 0 && r.out == meas[k]
+                && r.log.equals(List.of("imeas_" + MEAS[k] + "(" + Long.toHexString(PARAM) + "," + Long.toHexString(OUT) + ")")), dump(r));
+            r = call(sym("sv_mtr_" + MEAS[k]), OUT);
+            check("manual REV meter " + MEAS[k] + " unsigned", r.error == null && r.out == mtr[k]
+                && r.log.equals(List.of("mtr_" + MEAS[k] + "(" + Long.toHexString(OUT) + ")")), dump(r));
+        }
     }
 }

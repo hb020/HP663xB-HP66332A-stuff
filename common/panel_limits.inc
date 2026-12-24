@@ -9,7 +9,7 @@
 
 ; R1=model minimum, R2/R3=effective limits, AR1=option present.
 vl_bounds:
-        call    OPT760_PRESENT
+        call    sv_auto
         ldi     r0,ar1
         cmpi    0,r0
         beq     vl_unsigned

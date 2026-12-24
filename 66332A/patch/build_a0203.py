@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build firmware A.02.03 (signed voltage -> Relay Option 760 polarity) for the
+"""Build firmware A.02.03 (OUTP:REL:POL AUTO: signed voltage -> Relay Option 760 polarity) for the
 HP/Agilent/Keysight 66332A from the original A.01.03 EEPROM image.
 
 Steps:
@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SRC = os.path.join(HERE, 'signed_voltage.s')
 CACHE = os.path.join(HERE, 'build')
-SHARED = Path(ROOT).parent
+SHARED = Path(ROOT).parent / 'common'
 
 ORIG_SHA256 = '187d6ec1519be3da28678c3fdec4fd9eba6dbb97b11d05023873309e495fc82f'
 NWORDS = 0x10000
@@ -80,6 +80,15 @@ HOOKS = [
     (0x5D5E, 0x152019D6, 'sv_relay_applied', CALL, 'invalidate active sweep on actual reversal'),
     (0x619C, 0x08402101, 'sv_save_record', BR, 'snapshot the 16-word state before NVRAM write'),
     (0x6159, 0x08211AE6, 'sv_recall_idle', CALL, 'interpret restored idle trigger value'),
+    (0x1F94, 0x5921, 'sv_pol_set', None, 'SCPI OUTP:REL:POL handler'),
+    (0x1F97, 0x592D, 'sv_pol_q', None, 'SCPI OUTP:REL:POL? handler'),
+    (0x1F90, 0x880103, 'pol_qdesc', None, 'OUTP:REL:POL? response table (AUTO_ prefix)'),
+    (0xB959, 0x135D, 'pol_sstr', None, '.cinit 0x880103 polarity keywords + AUTO'),
+    (0xB95A, 0x1360, 'pol_vals', None, '.cinit 0x880104 polarity values + AUTO'),
+    (0xBECE, 0x5AF6, 'sv_pol_mget', None, '.cinit 0x8819B4 panel RELAY polarity getter'),
+    (0xBECF, 0x5B07, 'sv_pol_apply', None, '.cinit 0x8819B5 panel RELAY polarity setter'),
+    (0x0A7E, CALL | 0x5B14, 'sv_pol_apply', CALL, 'COMP POL 0: reverse, leaves AUTO'),
+    (0x0A83, CALL | 0x5B14, 'sv_pol_apply', CALL, 'COMP POL 1: normal, leaves AUTO'),
     (0xBF97, 0x678F, 'sv_fp_get', None, '.cinit 0x881B26 front-panel VOLT getter'),
     (0xBF98, 0x6799, 'sv_fp_set', None, '.cinit 0x881B27 front-panel VOLT setter'),
     (0xBC9A, 0x316D, 'sv_mtr_dc', None, '.cinit 0x8804CE meter V getter'),
@@ -126,7 +135,8 @@ def sha256(data):
 
 def source_digest():
     return sha256(b'\0'.join(p.read_bytes() for p in
-                             (Path(SRC), SHARED / 'panel_limits.inc', SHARED / 'panel_menu.inc')))
+                             (Path(SRC), SHARED / 'panel_limits.inc', SHARED / 'relay_mode.inc',
+                              SHARED / 'panel_menu.inc')))
 
 
 def cinit_map(words):

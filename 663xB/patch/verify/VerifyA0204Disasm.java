@@ -33,7 +33,8 @@ public class VerifyA0204Disasm extends GhidraScript {
         "sv_fp_get", "sv_fp_set", "sv_apply", "sv_pval", "sv_vset_signed", "sv_minptr",
         "sv_save_record", "sv_recall_idle", "sv_fp_program", "vl_reset", "vl_recall", "vl_clear",
         "vl_bounds", "vl_get_lo", "vl_get_hi", "vl_kind", "vl_enter_volt", "vl_set_lo", "vl_set_hi",
-        "vl_adjust", "vl_knob", "vl_arrow", "vl_annunciators"};
+        "vl_adjust", "vl_knob", "vl_arrow", "vl_annunciators",
+        "sv_pref", "sv_auto", "sv_pol_set", "sv_pol_apply", "sv_pol_q", "sv_pol_mget", "sv_set_mode"};
     private static final Set<String> CALLEE_SAVED = Set.of(
         "R4", "R5", "R6", "R7", "AR3", "AR4", "AR5", "AR6", "AR7", "DP");
 
@@ -173,7 +174,10 @@ public class VerifyA0204Disasm extends GhidraScript {
             {0xBD25L, "sv_mtr_dc"}, {0xBD2FL, "sv_mtr_max"}, {0xBD39L, "sv_mtr_min"},
             {0xBD43L, "sv_mtr_high"}, {0xBD4DL, "sv_mtr_low"},
             {0xBD26L, "sv_mtr_dc"}, {0xBD2AL, "sv_mtr_max"}, {0xBD34L, "sv_mtr_min"},
-            {0xBD3EL, "sv_mtr_high"}, {0xBD48L, "sv_mtr_low"}};
+            {0xBD3EL, "sv_mtr_high"}, {0xBD48L, "sv_mtr_low"},
+            {0x1F88L, "sv_pol_set"}, {0x1F8BL, "sv_pol_q"}, {0x1F84L, "pol_qdesc"},
+            {0xB99BL, "pol_sstr"}, {0xB99CL, "pol_vals"},
+            {0xBF42L, "sv_pol_mget"}, {0xBF43L, "sv_pol_apply"}};
         for (Object[] h : dataHooks) {
             long a = (Long) h[0];
             long v = currentProgram.getMemory().getInt(word(a)) & 0xFFFFFFFFL;
@@ -191,7 +195,8 @@ public class VerifyA0204Disasm extends GhidraScript {
         StringBuilder ver = new StringBuilder(), comp = new StringBuilder();
         if (currentProgram.getMemory().getInt(word(0xc205)) != 0x8832f7) fail("reserved panel RAM");
         for (var entry : new TreeMap<>(Map.of(0x0818, "vl_reset", 0x487c, "vl_arrow", 0x4884, "vl_arrow",
-            0x6097, "vl_knob", 0x60a4, "vl_knob", 0x4b0a, "vl_annunciators")).entrySet()) {
+            0x6097, "vl_knob", 0x60a4, "vl_knob", 0x4b0a, "vl_annunciators",
+            0x0a85, "sv_pol_apply", 0x0a8a, "sv_pol_apply")).entrySet()) {
             int addr = entry.getKey(), opcode = addr == 0x4b0a ? 0x60000000 : 0x62000000;
             if (currentProgram.getMemory().getInt(word(addr)) != (opcode | sym.get(entry.getValue())))
                 fail("wrong panel splice at " + Integer.toHexString(addr));

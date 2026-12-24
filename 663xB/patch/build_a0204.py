@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BUILD = HERE / "build"
 SRC = HERE / "signed_voltage.s"
+SHARED = ROOT.parent / "common"
 BUNDLED = ROOT.parent / "66332A/tools/tic4x-coff-binutils-2.43.1/bin/tic4x-coff-"
 STOCK = "eefbbe4ecf28d7a29a3163ecee0d6e9eb8c7fc9f5c9f36582c762cecadb52c10"
 BASE = 0xE300
@@ -30,6 +31,9 @@ DESCRIPTORS = {
     0x2144: (0x523D, "sv_imeas_dc"),  0x2108: (0x52E6, "sv_imeas_max"),
     0x20F9: (0x5310, "sv_imeas_min"), 0x2126: (0x5292, "sv_imeas_high"),
     0x2117: (0x52BC, "sv_imeas_low"),
+    # OUTP:REL:POL NORM|REV|AUTO (relay_mode.inc)
+    0x1F88: (0x598B, "sv_pol_set"), 0x1F8B: (0x5997, "sv_pol_q"),
+    0x1F84: (0x880103, "pol_qdesc"),
 }
 RAM_HOOKS = {
     0x881B5F: (0x6800, "sv_fp_get"), 0x881B60: (0x680A, "sv_fp_set"),
@@ -40,7 +44,12 @@ RAM_HOOKS = {
     0x880513: (0x3194, "sv_mtr_dc"), 0x880515: (0x31D0, "sv_mtr_max"),
     0x88051B: (0x31DF, "sv_mtr_min"), 0x880521: (0x31B2, "sv_mtr_high"),
     0x880527: (0x31C1, "sv_mtr_low"),
+    # OUTP:REL:POL choice table and front-panel RELAY polarity item
+    0x880103: (0x134A, "pol_sstr"), 0x880104: (0x134D, "pol_vals"),
+    0x8819ED: (0x5B60, "sv_pol_mget"), 0x8819EE: (0x5B71, "sv_pol_apply"),
 }
+# COMP POL 0/1 call the stock polarity setter; route through sv_pol_apply (leaves AUTO).
+POL_CALLS = {0x0A85, 0x0A8A}
 TRIGGERS = {0x731D, 0x7372, 0x77FA}
 
 
@@ -55,7 +64,8 @@ def digest(data):
 
 def source_digest():
     return digest(b'\0'.join(p.read_bytes() for p in
-                             (SRC, ROOT.parent / "panel_limits.inc", ROOT.parent / "panel_menu.inc")))
+                             (SRC, SHARED / "panel_limits.inc", SHARED / "relay_mode.inc",
+                              SHARED / "panel_menu.inc")))
 
 
 def compile_patch(prefix):
@@ -67,7 +77,7 @@ def compile_patch(prefix):
             return subprocess.run([prefix + tool, *args], cwd=td, check=True,
                                   stdout=subprocess.PIPE, text=True).stdout
 
-        run("as", "-mcpu=32", "-I", ROOT.parent, "-o", "sv.o", str(SRC))
+        run("as", "-mcpu=32", "-I", SHARED, "-o", "sv.o", str(SRC))
         run("ld", "-nostdlib", "-T", "sv.ld", "-o", "sv.out", "sv.o")
         run("objcopy", "-O", "binary", "-j", ".text", "sv.out", "sv.bin")
         blob = (td / "sv.bin").read_bytes()
@@ -156,10 +166,13 @@ def main():
                    0x6097: (0x14410301, "vl_knob"), 0x60A4: (0x14410301, "vl_knob")}
     hooks.update(panel_calls)
     hooks[0x4B0A] = (0x1020065E, "vl_annunciators")
+    hooks.update({k: (CALL | 0x5B7E, "sv_pol_apply") for k in POL_CALLS})
     for addr, (old, name) in sorted(hooks.items()):
-        require(words[addr] == old and BASE <= syms[name] < vt, f"bad hook {addr:04X}: {name}")
+        # pol_* tables live in panel_menu.inc after vtab
+        require(words[addr] == old and BASE <= syms[name] < end, f"bad hook {addr:04X}: {name}")
         opcode = (0x60000000 if addr in (0x6209, 0x4B0A) else CALL
-                  if addr in TRIGGERS or addr == 0x61C6 or addr in panel_calls else 0)
+                  if addr in TRIGGERS or addr == 0x61C6 or addr in panel_calls
+                  or addr in POL_CALLS else 0)
         new[addr] = opcode | syms[name]
         edits.add(addr)
         log.append(f"{addr:04X}  {old:08X} -> {new[addr]:08X}  {name}")

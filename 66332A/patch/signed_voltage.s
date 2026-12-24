@@ -1,13 +1,16 @@
 ; =============================================================================
 ; signed_voltage.s : HP/Agilent/Keysight 66332A firmware A.01.03 -> A.02.03
 ;
-; Feature: when Relay Option 760 is fitted, the sign of the programmed voltage
-; selects the output relay polarity.
+; Feature: OUTP:REL:POL accepts NORM, REV and AUTO (also the front-panel RELAY
+; polarity item). AUTO is persisted in CONFIG bit AUTO_BIT (relay_mode.inc) and
+; queries as AUTO_NORM / AUTO_REV. Only in AUTO, with Relay Option 760 fitted,
+; the sign of the programmed voltage selects the output relay polarity.
 ;     v <  0  -> polarity REV  (bit 23 of @0x1AE6 = 1), magnitude |v| programmed
 ;     v >= 0  -> polarity NORM (bit 23 of @0x1AE6 = 0)
-; Without the option, voltage programming uses the stock unsigned handlers.
-; Scalar voltage and current readings and the panel meter are negated while the
-; relays are applied in REV, so they report terminal polarity.
+; In manual mode (NORM/REV, the default) and without the option, voltage
+; programming, readings and the panel use the stock unsigned behavior.
+; In AUTO, scalar voltage and current readings and the panel meter are negated
+; while the relays are applied in REV, so they report terminal polarity.
 ;
 ; Target : TMS320C32, GNU binutils tic4x-coff (as -mcpu=32), linked at 0xD400
 ;          (erased ROM 0xD3F1..0xFFFF). Built and spliced by build_a0203.py,
@@ -32,6 +35,13 @@
 ;   0x619C/6159: snapshot saved state / finish restoring it
 ;   0xBF97  0x678F  .cinit front-panel VOLT getter  -> sv_fp_get
 ;   0xBF98  0x6799  .cinit front-panel VOLT setter  -> sv_fp_set
+;   0x1F94  0x5921  SCPI OUTP:REL:POL    -> sv_pol_set
+;   0x1F97  0x592D  SCPI OUTP:REL:POL?   -> sv_pol_q
+;   0x1F90  0x880103 its response table  -> pol_qdesc
+;   0xB959/0xB95A .cinit choice table @0x880103 -> pol_sstr / pol_vals
+;   0xBECE  0x5AF6  .cinit panel RELAY polarity getter -> sv_pol_mget
+;   0xBECF  0x5B07  .cinit panel RELAY polarity setter -> sv_pol_apply
+;   0x0A7E/0x0A83  CALL 0x5B14 (COMP POL) -> CALL sv_pol_apply
 ;   0xBC9A  0x316D  .cinit meter V getter           -> sv_mtr_dc
 ;   0xBCA4  0x31A9  .cinit meter V MAX getter       -> sv_mtr_max
 ;   0xBCAE  0x31B8  .cinit meter V MIN getter       -> sv_mtr_min
@@ -53,6 +63,15 @@
         .set    TRIG_APPLY,     0x7795   ; int f(void): apply pending TRIG values
         .set    IRQ_ENTER,      0x87ff2b ; R0 = IE; IE = @0x1D2E  (TRAPU 0 / RETIU)
         .set    IRQ_LEAVE,      0x8ec1   ; IE = arg1                (clobbers AR0)
+        .set    POL_SET,        0x5b14   ; int f(int rev): stock programmed-polarity setter
+        .set    NV_LOCK,        0x9b0f   ; f(4, 0): take the NVRAM lock
+        .set    NV_UNLOCK,      0x9b45   ; f(4): release it
+        .set    NV_WRITE,       0x2b10   ; f(word, ptr, count): write EEPROM words
+        .set    NV_CHECKSUM,    0x2b77   ; f(word): rewrite that section's checksum
+        .set    STR_NORM,       0x0fe7   ; keyword "NORM"
+        .set    STR_REV,        0x0fde   ; keyword "REV" / "REVERSE"
+        .set    CONFIG_WORD,    0x3e     ; EEPROM word of the CONFIG flags
+        .set    CONFIG_FLAGS,   0x0422   ; its RAM mirror (bits 0..9 stock)
 
         .set    ORIG_VOLT_SET,  0x667a
         .set    ORIG_VOLT_Q,    0x668d
@@ -93,7 +112,7 @@ sv_start:
 ; int sv_volt_set(Param *p)                  SCPI  VOLTage[:LEVel][:IMMediate]
 ; -----------------------------------------------------------------------------
 sv_volt_set:
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     vs_present
         br      ORIG_VOLT_SET           ; option absent: original, same stack
@@ -112,7 +131,7 @@ vs_present:
 ; int sv_volt_q(Param *p, float *out)        SCPI  VOLTage?  [MIN|MAX]
 ; -----------------------------------------------------------------------------
 sv_volt_q:
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     vq_present
         br      ORIG_VOLT_Q
@@ -140,7 +159,7 @@ vq_store:
 ;   VTRIG_PEND = 5 (NORM) or 7 (REV). Original readers only test != 0.
 ; -----------------------------------------------------------------------------
 sv_vtrig_set:
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     vt_present
         br      ORIG_VTRIG_SET
@@ -188,7 +207,7 @@ vt_ret:
 ;   Sign: pending signed value -> VTRIG_PEND bit 1, otherwise bit 23.
 ; -----------------------------------------------------------------------------
 sv_vtrig_q:
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     tq_present
         br      ORIG_VTRIG_Q
@@ -257,10 +276,15 @@ tr_go:
 ; Publish the polarity with the SCPI descriptor, before the ISR can sample it.
 ; The panel uses a separate descriptor and does not replace this tag.
 ; -----------------------------------------------------------------------------
+; Manual mode tags the acquisition 3 (untagged): AUTO fetches reject it.
 sv_acq_open:
         call    IRQ_ENTER
         push    r0
+        ldi     3,r1
+        call    sv_pref
+        beq     ao_store
         ldi     @POL_APPLIED,r1
+ao_store:
         sti     r1,@ACQ_POL
         sti     ar2,@ISR_BUFFER
         call    IRQ_LEAVE
@@ -311,16 +335,18 @@ sv_meas_high:
 sv_meas_low:
         ldi     @0x1991,r1
         ldi     @0x1990,r2
+; Manual mode: stock statistic, no sign, tag ignored. AUTO: tag 0/1 = polarity
+; of the whole acquisition; 2 (relays moved) or 3 (manual) cannot be signed.
 sv_meas_common:
+        ldi     0,r3
+        call    sv_pref
+        beq     mc_aggregate
         ldi     @ACQ_POL,r0
-        cmpi    2,r0
-        bne     mc_valid
-        ldi     0x57,r0                 ; stock "fetch incompatible with last acquisition"
-        br      0x53a9                  ; stock frame teardown; no output written
-mc_valid:
         cmpi    1,r0
+        bgt     mc_reject
         ldieq   r2,r1
         ldi     r0,r3
+mc_aggregate:
         push    r3
         push    r1
         ldi     @SCPI_BUFFER,r1
@@ -338,6 +364,9 @@ mc_store:
         stf     r0,*ar4
         ldi     0,r0
         br      0x53a9
+mc_reject:
+        ldi     0x57,r0                 ; stock "fetch incompatible with last acquisition"
+        br      0x53a9                  ; stock frame teardown; no output written
 
 ; -----------------------------------------------------------------------------
 ; Front-panel meter voltage and current getters           float f(float *out)
@@ -363,9 +392,12 @@ sv_mtr_low:
         ldi     ORIG_MTR_LOW,r1
         ldi     ORIG_MTR_HIGH,r2
 sv_mtr_common:
+        call    sv_pref                 ; manual mode: stock getter
+        beq     tc_stock
         ldi     @POL_APPLIED,r0
         cmpi    1,r0
         beq     tc_rev
+tc_stock:
         bu      r1
 tc_rev:
         push    ar3
@@ -392,7 +424,7 @@ tc_ret:
 ;   Present: min pointer -> &-Vmax (so arrows/knob may cross zero), *out = +/-VSET.
 ;   Absent : min pointer -> 0x881B20 (its .cinit value), then original getter.
 sv_fp_get:
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     fg_present
         ldi     0x88,r0
@@ -416,7 +448,7 @@ sv_fp_set:
         ldi     @ACTIVE,r0
         bne     vl_enter_volt
 sv_fp_program:
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     sv_apply                ; same frame shape: f(float v)
         br      ORIG_FP_SET
@@ -557,11 +589,11 @@ sr_done:
         br      0x61a1                  ; stock NVRAM write and checksum
 
 ; Recall already aborted the trigger before copying the record. A marked
-; record imported on a unit without the option must still query unsigned.
+; record recalled in manual mode or without the option must query unsigned.
 sv_recall_idle:
         ldf     @VTRIG,r0
         bge     ri_done
-        call    OPT760_PRESENT
+        call    sv_auto
         cmpi    0,r0
         bne     ri_done
         call    IRQ_ENTER
@@ -592,6 +624,7 @@ vl_reset:
         .set    PROT_STAT,0x3329
         .set    VOLT_FMT,0xc5fa
         .include "panel_limits.inc"
+        .include "relay_mode.inc"
 
 ; {+Vmax, -Vmax} pairs in TMS320C3x single precision; checked by build_a0203.py
 vtab:

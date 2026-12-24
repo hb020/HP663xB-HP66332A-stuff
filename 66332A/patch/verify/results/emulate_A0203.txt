@@ -1,3 +1,4 @@
+INFO AUTO_BIT 10 (relay_mode.inc)
 PASS float codec
 PASS native FUN_678F returns VSET
 PASS native FUN_6799(5.0)
@@ -5,37 +6,99 @@ PASS native FUN_6799(25.0) out of range
 PASS native FUN_6799(-0.001) out of range
 PASS native FUN_6799(Vmax) accepted
 PASS absent VOLT 5.0
+PASS absent manual VOLT 5.0
+PASS manual VOLT 5.0
 PASS absent VOLT:TRIG 5.0
+PASS absent manual VOLT:TRIG 5.0
+PASS manual VOLT:TRIG 5.0
 PASS absent VOLT? 5.0
+PASS absent manual VOLT? 5.0
+PASS manual VOLT? 5.0
 PASS absent VOLT:TRIG? 5.0
+PASS absent manual VOLT:TRIG? 5.0
+PASS manual VOLT:TRIG? 5.0
 PASS absent front-panel set 5.0
+PASS absent manual front-panel set 5.0
+PASS manual front-panel set 5.0
 PASS absent VOLT -5.0
+PASS absent manual VOLT -5.0
+PASS manual VOLT -5.0
 PASS absent VOLT:TRIG -5.0
+PASS absent manual VOLT:TRIG -5.0
+PASS manual VOLT:TRIG -5.0
 PASS absent VOLT? -5.0
+PASS absent manual VOLT? -5.0
+PASS manual VOLT? -5.0
 PASS absent VOLT:TRIG? -5.0
+PASS absent manual VOLT:TRIG? -5.0
+PASS manual VOLT:TRIG? -5.0
 PASS absent front-panel set -5.0
+PASS absent manual front-panel set -5.0
+PASS manual front-panel set -5.0
 PASS absent VOLT 25.0
+PASS absent manual VOLT 25.0
+PASS manual VOLT 25.0
 PASS absent VOLT:TRIG 25.0
+PASS absent manual VOLT:TRIG 25.0
+PASS manual VOLT:TRIG 25.0
 PASS absent VOLT? 25.0
+PASS absent manual VOLT? 25.0
+PASS manual VOLT? 25.0
 PASS absent VOLT:TRIG? 25.0
+PASS absent manual VOLT:TRIG? 25.0
+PASS manual VOLT:TRIG? 25.0
 PASS absent front-panel set 25.0
+PASS absent manual front-panel set 25.0
+PASS manual front-panel set 25.0
 PASS absent VOLT 0.0
+PASS absent manual VOLT 0.0
+PASS manual VOLT 0.0
 PASS absent VOLT:TRIG 0.0
+PASS absent manual VOLT:TRIG 0.0
+PASS manual VOLT:TRIG 0.0
 PASS absent VOLT? 0.0
+PASS absent manual VOLT? 0.0
+PASS manual VOLT? 0.0
 PASS absent VOLT:TRIG? 0.0
+PASS absent manual VOLT:TRIG? 0.0
+PASS manual VOLT:TRIG? 0.0
 PASS absent front-panel set 0.0
+PASS absent manual front-panel set 0.0
+PASS manual front-panel set 0.0
 PASS absent VOLT MIN
+PASS absent manual VOLT MIN
+PASS manual VOLT MIN
 PASS absent VOLT:TRIG MIN
+PASS absent manual VOLT:TRIG MIN
+PASS manual VOLT:TRIG MIN
 PASS absent VOLT? MIN
+PASS absent manual VOLT? MIN
+PASS manual VOLT? MIN
 PASS absent VOLT:TRIG? MIN
+PASS absent manual VOLT:TRIG? MIN
+PASS manual VOLT:TRIG? MIN
 PASS absent VOLT MAX
+PASS absent manual VOLT MAX
+PASS manual VOLT MAX
 PASS absent VOLT:TRIG MAX
+PASS absent manual VOLT:TRIG MAX
+PASS manual VOLT:TRIG MAX
 PASS absent VOLT? MAX
+PASS absent manual VOLT? MAX
+PASS manual VOLT? MAX
 PASS absent VOLT:TRIG? MAX
+PASS absent manual VOLT:TRIG? MAX
+PASS manual VOLT:TRIG? MAX
 PASS absent front-panel get
+PASS absent manual front-panel get
+PASS manual front-panel get
 PASS absent front-panel get restores min pointer
 PASS absent trigger armed=0
+PASS absent manual trigger armed=0
+PASS manual trigger armed=0
 PASS absent trigger armed=1
+PASS absent manual trigger armed=1
+PASS manual trigger armed=1
 PASS NORM (@0x19D6=0, option 0) MEAS:VOLT dc unchanged
 PASS NORM (@0x19D6=0, option 0) meter dc unchanged
 PASS NORM (@0x19D6=0, option 1) MEAS:VOLT dc unchanged
@@ -171,9 +234,9 @@ PASS new stable sweep replaces mixed sweep
 PASS front-panel get REV -> -5, min pointer -> -Vmax in ROM
 PASS front-panel get NORM -> +5
 PASS front-panel get, Vmax not in vtab -> min pointer 0x881B20 (0 V)
-PASS model Vmax 10.23799991607666 -> min pointer d61c = -10.23799991607666
-PASS model Vmax 15.355999946594238 -> min pointer d61a = -15.355999946594238
-PASS model Vmax 20.475000381469727 -> min pointer d618 = -20.475000381469727
+PASS model Vmax 10.23799991607666 -> min pointer d6a2 = -10.23799991607666
+PASS model Vmax 15.355999946594238 -> min pointer d6a0 = -15.355999946594238
+PASS model Vmax 20.475000381469727 -> min pointer d69e = -20.475000381469727
 PASS front-panel set -5 -> REV, VSET 5
 PASS front-panel set -21 -> -31, nothing changed
 PASS front-panel step +0.1 -> -0.1: REV, VSET/VTRIG stay 0.1
@@ -198,6 +261,60 @@ PASS save complete record 1/1
 PASS recall idle 1/1
 PASS recalled VOLT:TRIG? 1/1
 PASS re-save idle sign 1/1
+PASS cinit choice table -> pol_sstr / pol_vals
+PASS cinit panel RELAY polarity object -> sv_pol_mget / sv_pol_apply
+PASS parser keywords NORM/REV/AUTO with values 0/1/2
+PASS query strings NORM/REV/AUTO_NORM/AUTO_REV
+PASS OUTP:REL:POL? -> NORM
+PASS panel RELAY polarity index 0
+PASS OUTP:REL:POL? -> REV
+PASS panel RELAY polarity index 1
+PASS OUTP:REL:POL? -> AUTO_NORM
+PASS panel RELAY polarity index 2
+PASS OUTP:REL:POL? -> AUTO_REV
+PASS panel RELAY polarity index 2
+PASS absent OUTP:REL:POL NORM -> -35, nothing changed
+PASS absent OUTP:REL:POL NORM (AUTO stored) -> -35, nothing changed
+PASS absent OUTP:REL:POL REV -> -35, nothing changed
+PASS absent OUTP:REL:POL REV (AUTO stored) -> -35, nothing changed
+PASS absent OUTP:REL:POL AUTO -> -35, nothing changed
+PASS absent OUTP:REL:POL AUTO (AUTO stored) -> -35, nothing changed
+PASS absent OUTP:REL:POL? -> -35, no answer
+PASS stock OUTP:REL:POL? absent also -35
+PASS manual -> AUTO: only CONFIG bit set, polarity kept, limits cleared
+PASS manual -> AUTO: lock, pair write of CONFIG, checksum, unlock; no sequencer post
+PASS only bit 10 differs
+PASS AUTO -> AUTO: no write, limits kept
+PASS AUTO -> AUTO: no NVRAM access
+PASS manual REV: stock setter only
+PASS manual REV: no NVRAM access
+PASS manual REV equals stock OUTP:REL:POL REV
+PASS AUTO -> NORM: manual, polarity programmed, pending 7 -> 1
+PASS AUTO -> NORM: trigger metadata under IE mask
+PASS AUTO -> REV: manual, polarity programmed, pending 7 -> 1
+PASS AUTO -> REV: trigger metadata under IE mask
+PASS AUTO -> NORM: recalled opposite-sign VTRIG marker -> magnitude
+PASS AUTO -> NORM: stock pending 1 kept
+PASS panel RELAY polarity AUTO
+PASS COMP POL / panel REV from AUTO -> manual REV
+PASS panel / COMP POL absent -> -35
+PASS manual REV + VOLT 5: polarity stays REV
+PASS manual VOLT -5 -> -31 (stock)
+PASS manual REV MEAS:VOLT dc unsigned
+PASS manual REV meter dc unsigned
+PASS manual REV MEAS:VOLT max unsigned
+PASS manual REV meter max unsigned
+PASS manual REV MEAS:VOLT min unsigned
+PASS manual REV meter min unsigned
+PASS manual REV MEAS:VOLT high unsigned
+PASS manual REV meter high unsigned
+PASS manual REV MEAS:VOLT low unsigned
+PASS manual REV meter low unsigned
+PASS manual: mixed-sweep tag ignored
+PASS manual acquisition tag 3
+PASS manual fetch of untagged acquisition: stock
+PASS AUTO fetch of manual acquisition -> 0x57 (603), *out untouched
+PASS AUTO acquisition tag = applied polarity
 PASS VLIM option=0: Protect list and availability
 PASS VLIM option=0: default lower bound
 PASS VLIM option=0: signed/unsigned limit entry
@@ -219,7 +336,7 @@ PASS VLIM option=0: knob snaps without overshooting -1
 PASS VLIM option=0: HI cannot cross LO
 PASS VLIM option=0: LO cannot cross HI
 PASS VLIM option=0: in-window recall keeps both limits
-PASS VLIM option=0: recall interprets the restored polarity only with the option
+PASS VLIM option=0: recall interprets the restored polarity only in AUTO with the option
 PASS VLIM option=0: SCPI VOLT unrestricted
 PASS VLIM option=0: outside recall clears window, not voltage
 PASS VLIM option=0: reset clears limits and flash
@@ -246,11 +363,37 @@ PASS VLIM option=1: knob snaps without overshooting -1
 PASS VLIM option=1: HI cannot cross LO
 PASS VLIM option=1: LO cannot cross HI
 PASS VLIM option=1: in-window recall keeps both limits
-PASS VLIM option=1: recall interprets the restored polarity only with the option
+PASS VLIM option=1: recall interprets the restored polarity only in AUTO with the option
 PASS VLIM option=1: SCPI VOLT unrestricted
 PASS VLIM option=1: outside recall clears window, not voltage
 PASS VLIM option=1: reset clears limits and flash
 PASS VLIM option=1: default over-model Enter remains an error
-INFO return-address corrections (CALL pushes inst_next in byte units): 1267
+PASS VLIM option=2: Protect list and availability
+PASS VLIM option=2: default lower bound
+PASS VLIM option=2: signed/unsigned limit entry
+PASS VLIM option=2: setting window does not program output
+PASS VLIM option=2: Enter clamps displayed and programmed voltage
+PASS VLIM option=2: overlay through tick 999
+PASS VLIM option=2: expiry at tick 1000 across wrap
+PASS VLIM option=2: real protection preserved on flash expiry
+PASS VLIM option=2: editor arrow blocked 1
+PASS VLIM option=2: editor arrow snaps from outside 1
+PASS VLIM option=2: editor arrow blocked 2
+PASS VLIM option=2: editor arrow snaps from outside 2
+PASS VLIM option=2: in-range arrow advances without flash
+PASS VLIM option=2: knob lands exactly on HI without flashing
+PASS VLIM option=2: knob blocked 1
+PASS VLIM option=2: knob snaps without overshooting 1
+PASS VLIM option=2: knob blocked -1
+PASS VLIM option=2: knob snaps without overshooting -1
+PASS VLIM option=2: HI cannot cross LO
+PASS VLIM option=2: LO cannot cross HI
+PASS VLIM option=2: in-window recall keeps both limits
+PASS VLIM option=2: recall interprets the restored polarity only in AUTO with the option
+PASS VLIM option=2: SCPI VOLT unrestricted
+PASS VLIM option=2: outside recall clears window, not voltage
+PASS VLIM option=2: reset clears limits and flash
+PASS VLIM option=2: default over-model Enter remains an error
+INFO return-address corrections (CALL pushes inst_next in byte units): 2457
 INFO memory faults: none
-RESULT PASS (253 passed, 0 failed)
+RESULT PASS (395 passed, 0 failed)

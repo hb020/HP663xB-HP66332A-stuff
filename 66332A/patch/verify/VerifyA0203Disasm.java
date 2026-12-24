@@ -32,7 +32,8 @@ public class VerifyA0203Disasm extends GhidraScript {
         "sv_fp_get", "sv_fp_set", "sv_apply", "sv_pval", "sv_vset_signed", "sv_minptr",
         "sv_save_record", "sv_recall_idle", "sv_acq_open", "sv_relay_applied", "sv_fp_program",
         "vl_reset", "vl_recall", "vl_clear", "vl_bounds", "vl_get_lo", "vl_get_hi", "vl_kind",
-        "vl_enter_volt", "vl_set_lo", "vl_set_hi", "vl_adjust", "vl_knob", "vl_arrow", "vl_annunciators"};
+        "vl_enter_volt", "vl_set_lo", "vl_set_hi", "vl_adjust", "vl_knob", "vl_arrow", "vl_annunciators",
+        "sv_pref", "sv_auto", "sv_pol_set", "sv_pol_apply", "sv_pol_q", "sv_pol_mget", "sv_set_mode"};
     private static final Set<String> CALLEE_SAVED = Set.of(
         "R4", "R5", "R6", "R7", "AR3", "AR4", "AR5", "AR6", "AR7", "DP");
 
@@ -169,7 +170,10 @@ public class VerifyA0203Disasm extends GhidraScript {
             {0xBC9AL, "sv_mtr_dc"}, {0xBCA4L, "sv_mtr_max"}, {0xBCAEL, "sv_mtr_min"},
             {0xBCB8L, "sv_mtr_high"}, {0xBCC2L, "sv_mtr_low"},
             {0xBC9BL, "sv_mtr_dc"}, {0xBC9FL, "sv_mtr_max"}, {0xBCA9L, "sv_mtr_min"},
-            {0xBCB3L, "sv_mtr_high"}, {0xBCBDL, "sv_mtr_low"}};
+            {0xBCB3L, "sv_mtr_high"}, {0xBCBDL, "sv_mtr_low"},
+            {0x1F94L, "sv_pol_set"}, {0x1F97L, "sv_pol_q"}, {0x1F90L, "pol_qdesc"},
+            {0xB959L, "pol_sstr"}, {0xB95AL, "pol_vals"},
+            {0xBECEL, "sv_pol_mget"}, {0xBECFL, "sv_pol_apply"}};
         for (Object[] h : dataHooks) {
             long a = (Long) h[0];
             long v = currentProgram.getMemory().getInt(word(a)) & 0xFFFFFFFFL;
@@ -194,10 +198,11 @@ public class VerifyA0203Disasm extends GhidraScript {
             Map.entry(0x536D, "sv_meas_min"), Map.entry(0x52F2, "sv_meas_high"),
             Map.entry(0x531B, "sv_meas_low"),
             Map.entry(0x619C, "sv_save_record"), Map.entry(0x6159, "sv_recall_idle"),
-            Map.entry(0x5613, "sv_acq_open"), Map.entry(0x5D5E, "sv_relay_applied"));
+            Map.entry(0x5613, "sv_acq_open"), Map.entry(0x5D5E, "sv_relay_applied"),
+            Map.entry(0x0A7E, "sv_pol_apply"), Map.entry(0x0A83, "sv_pol_apply"));
         for (var entry : new TreeMap<>(splices).entrySet()) {
             int a = entry.getKey();
-            int opcode = Set.of(0x6159, 0x5613, 0x5D5E, 0x0813, 0x48ce, 0x48d6, 0x602d, 0x603a)
+            int opcode = Set.of(0x6159, 0x5613, 0x5D5E, 0x0813, 0x48ce, 0x48d6, 0x602d, 0x603a, 0x0A7E, 0x0A83)
                 .contains(a) ? 0x62000000 : 0x60000000;
             if (currentProgram.getMemory().getInt(word(a)) != (opcode | sym.get(entry.getValue())))
                 fail("wrong splice at " + Integer.toHexString(a));

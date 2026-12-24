@@ -6,7 +6,7 @@ import struct
 import pyvisa
 
 # Ths program is used to extract and interpret NVRAM contents from HP/Agilent/Keysight 663xx power supplies.
-# It supports both 66332A and 663xB models, on respectively 01.03 and 01.04 firmware revisions.
+# The stock 01.03/01.04 and same-family extended 02.03/02.04 ROMs share the word layout.
 # Other models in the related series that use these exact firmware revisions may also work, but this has not 
 # been verified.
 
@@ -436,7 +436,18 @@ CONFIG_CONTROL_FIELDS = (
     ("Digital function", 6, 1),
     ("COMP PON", 7, 1),
     ("COMP RLYPON", 8, 1),
+    ("Stock configuration field (function unconfirmed)", 9, 1),
 )
+
+# Extended firmware A.02.03/A.02.04 stores the OUTP:REL:POL AUTO preference in this
+# CONFIG flags bit (1 = AUTO). Must equal AUTO_BIT in common/relay_mode.inc.
+RELAY_AUTO_BIT = 10
+RELAY_AUTO_FIELD = ("OUTP:REL:POL AUTO (extended firmware)", RELAY_AUTO_BIT, 1)
+
+
+def is_extended_firmware(firmware_revision: str) -> bool:
+    """True for the A.02.03/A.02.04 extended ROMs, which define the AUTO bit."""
+    return re.fullmatch(r"(?:A\.)?02\.0[34]", firmware_revision.strip()) is not None
 
 RDO_PACKED_FIELDS: dict[int, tuple[tuple[str, int, int], ...]] = {
     0x1F: (("Sequencer delay low", 0, 16), ("Sequencer delay high", 16, 16)),
@@ -455,7 +466,7 @@ RDO_PACKED_FIELDS: dict[int, tuple[tuple[str, int, int], ...]] = {
 }
 
 
-def get_nvram_descriptions(device_family: str) -> dict[int, str]:
+def get_nvram_descriptions(device_family: str, extended: bool = False) -> dict[int, str]:
     descriptions: dict[int, str] = dict(enumerate(CAL_DESCRIPTIONS))
     descriptions.update(
         (0x14 + address, meaning)
@@ -477,7 +488,12 @@ def get_nvram_descriptions(device_family: str) -> dict[int, str]:
         {
             config_start: "CONFIG checksum",
             config_start + 1: "Configuration: GPIB, serial settings, SRE, ESE, PSC and SYST:LANG",
-            config_start + 2: "Configuration flags, including COMP PON and relay power-on",
+            config_start + 2: (
+                f"Configuration flags; bit {RELAY_AUTO_BIT}: OUTP:REL:POL AUTO (extended firmware); "
+                f"other bits 10-31: unsure in stock ROMs (not reserved)"
+                if extended
+                else "Configuration flags; bits 10-31: unsure in stock ROMs (not reserved)"
+            ),
             config_start + 3: "Front-panel acquisition sample count",
             config_start + 4: "Front-panel acquisition sample interval",
             config_start + 5: "Calibration passcode",
@@ -495,7 +511,7 @@ def get_nvram_descriptions(device_family: str) -> dict[int, str]:
     return descriptions
 
 
-def _nvram_bit_fields(device_family: str, address: int, word: int) -> str:
+def _nvram_bit_fields(device_family: str, address: int, word: int, extended: bool = False) -> str:
     shift = int(device_family == "663xB")
     fields: tuple[tuple[str, int, int], ...]
     if address == 0x13:
@@ -521,7 +537,7 @@ def _nvram_bit_fields(device_family: str, address: int, word: int) -> str:
     elif address - shift == 0x3D:
         fields = CONFIG_FLAG_FIELDS
     elif address - shift == 0x3E:
-        fields = CONFIG_CONTROL_FIELDS
+        fields = CONFIG_CONTROL_FIELDS + ((RELAY_AUTO_FIELD,) if extended else ())
     elif address - shift in (0x3B, 0x52, 0x62, 0x72, 0x82):
         fields = STATE_FLAG_FIELDS
     else:
@@ -543,7 +559,7 @@ def _nvram_bit_fields(device_family: str, address: int, word: int) -> str:
     return "<br/>".join(parts)
 
 
-def nvram_value(device_family: str, address: int, word: int) -> str:
+def nvram_value(device_family: str, address: int, word: int, extended: bool = False) -> str:
     if device_family not in NVRAM_WORD_TYPES:
         raise ValueError(f"Unknown device family: {device_family!r}")
     types = NVRAM_WORD_TYPES[device_family]
@@ -575,7 +591,7 @@ def nvram_value(device_family: str, address: int, word: int) -> str:
             return repr(chr(word)).replace("|", r"\|")
         return f"non-printable or invalid ASCII code 0x{word:08X}"
     if word_type == "bit field":
-        return _nvram_bit_fields(device_family, address, word)
+        return _nvram_bit_fields(device_family, address, word, extended)
     if word_type in ("checksum", "unsure"):
         return f"0x{word:08X}"
     raise ValueError(f"Unknown NVRAM word type: {word_type!r}")
@@ -609,34 +625,35 @@ if __name__ == "__main__":
     idn_fields = idn.split(",")
     firmware_revision = idn_fields[-1].strip() if len(idn_fields) >= 4 else ""
     device_model = idn_fields[1].strip() if len(idn_fields) >= 2 else ""
-    version_match = re.fullmatch(r"(?:A\.)?(01\.03|01\.04)", firmware_revision)
+    version_match = re.fullmatch(r"(?:A\.)?(?:01|02)\.(03|04)", firmware_revision)
     if not version_match:
         raise RuntimeError(
-            f"Unsupported ROM version {firmware_revision!r}; only 01.03 or 01.04 is supported"
+            f"Unsupported ROM version {firmware_revision!r}; expected 01.03, 02.03, 01.04 or 02.04"
         )
-    rom_version = version_match.group(1)
+    is_66332a_layout = version_match.group(1) == "03"
+    extended = is_extended_firmware(firmware_revision)
 
     print(f"Device model: {device_model}")
     print(f"Firmware revision: {firmware_revision}")
 
-    if rom_version == "01.03" and device_model != "66332A":
+    if is_66332a_layout and device_model != "66332A":
         raise RuntimeError(
             f"Unexpected device model {device_model!r} for supported ROM version {firmware_revision!r}; expected '66332A'"
         )
 
-    if rom_version == "01.04" and device_model not in ("6631B", "6632B", "6633B", "6634B"):
+    if not is_66332a_layout and device_model not in ("6631B", "6632B", "6633B", "6634B"):
         raise RuntimeError(
             f"Unexpected device model {device_model!r} for supported ROM version {firmware_revision!r}; expected '6631B', '6632B', '6633B', or '6634B'"
         )
 
-    if rom_version == "01.03":
+    if is_66332a_layout:
         device_family = "66332A"
         num_words = 131
     else:
         device_family = "663xB"
         num_words = 132
 
-    nvram_descriptions = get_nvram_descriptions(device_family)
+    nvram_descriptions = get_nvram_descriptions(device_family, extended)
     nvram_types = NVRAM_WORD_TYPES[device_family]
     if len(nvram_descriptions) != num_words or len(nvram_types) != num_words:
         raise RuntimeError(f"Incomplete NVRAM map for {device_family}")
@@ -681,7 +698,7 @@ if __name__ == "__main__":
             address = 0
             for word in words:
                 description = nvram_descriptions[address]
-                value = nvram_value(device_family, address, word)
+                value = nvram_value(device_family, address, word, extended)
                 backup.write(f"| {address:03d} | {word:08X} | {word} | {nvram_types[address]} | {value} | {description} |\n")
                 address += 1
             backup.write("\n")

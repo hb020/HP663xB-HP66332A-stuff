@@ -39,6 +39,76 @@ remaining words. The single STATE checksum covers all four saved states.
 Any mismatches are reported, and no backup is written or overwritten.
 These additive checksums cannot detect every possible corruption.
 
+### Relay-mode investigation: stock CONFIG word audit
+
+The second CONFIG payload word is logical word `0x3E` (decimal `062`,
+66332A A.01.03, RAM `0x880422`) or `0x3F` (decimal `063`, 663xB A.01.04,
+RAM `0x880466`). All ROM and RAM addresses below are DSP word addresses.
+See the [A listing](66332A/analysis/firmware.asm) and
+[B listing](663xB/analysis/firmware.asm).
+
+| Bits | A.01.03 | A.01.04 | Meaning of the classification |
+|---|---|---|---|
+| 0–9 | `used` | `used` | Stock code interprets or sets these fields; the exact purpose of bit 9 is unconfirmed. |
+| 10–31, individually | `unsure` | `unsure` | No field use found. None is proven `unused` or reserved for extensions. |
+
+The audit decoded both complete ROM images, including unclassified words,
+and followed 35 initialized mirror pointers on A and 34 on B. On each ROM,
+all 26 direct references to the flag word were accounted for: 21 masked
+reads and five operands in read/modify/write paths. Four more indirect field
+reads also mask to bits 0–9. Bit-level evaluation of all seven identified
+field-store sequences on each ROM showed that each of bits 10–31 is
+preserved when initially clear or set, with the other input bits
+unconstrained. This covers the identified accesses, not every address that
+could be synthesized at runtime. No instrument test was performed.
+
+| What can reach the word | A.01.03 / A.01.04 evidence |
+|---|---|
+| Factory and checksum-recovery defaults | Each six-word model entry, member `+2`, points to a six-word CONFIG template. All nine A entries (`0x8803AE`) select `0x88025E` or `0x880264`; all eight B entries (`0x8803F7`) select `0x880280`. In every case template word 2 is `0x30`. The copy starts at `0x2C54` / `0x2C7B`. |
+| Individual stock field reads and read/modify/writes | Flow control uses `0x007` (setter `0x720B` / `0x727C`), inhibit `0x038` (`0x5A21` / `0x5A8B`), digital function `0x040` (`0x6861` / `0x68D2`), COMP PON `0x080` (`0x0A3B` / `0x0A42`), COMP RLYPON `0x100` (`0x0A8B` / `0x0A92`), and the last field `0x200` (`0x7807` / `0x783F`). Each setter masks the old word and updates only its field. The direct references include unclassified instructions, e.g. A `0x5DE9`, `0x6A9F`, `0x784D`: they extract bits 0–2, 7 and 9 respectively, as do B `0x5E53`, `0x6B10`, `0x7885`. |
+| Indirection through the mirror base | The native mirror bases are `0x8803E4` / `0x880427`. Indexed accesses to `base+0x3E` / `base+0x3F` in the six setting routines above operate on those same fields. Serial/GPIB, status and power-on configuration writers using `base+0x3D` / `base+0x3E` instead modify the **preceding** word; their two-word EEPROM transfers copy the control word unchanged. Panel acquisition settings address the **following** words, not this one. |
+| Other mirror aliases and indexed records | Calibration/rating accesses address CAL or RDO, or pass the RST payload to the 16-word restore path. The power-on path at `0x5E88` / `0x5EF2` selects the RST record or preset zero. The variable slot paths (`0x07FB`, `0x610A`, `0x6197` / `0x0800`, `0x6177`, `0x6204`) use 16-word slots starting at `0x43` / `0x44`, **after** CONFIG. Preset initialization also copies exactly 16 words from RST. Neither the record copy nor the preset flags overlap CONFIG. |
+| Whole-section access | Startup loads the image; CONFIG validation sums complete words at `0x2B5F` / `0x2B86`. The checksum writer `0x2B77` / `0x2B9E` stores the complement at the section start. These paths preserve a valid payload; an extension changing it must update the checksum. The section initializer copies the model template rather than assigning separate meanings to high bits. |
+
+Even a bit unused by individual settings is **not** immune to a service operation: the
+stock raw EEPROM writer (`0x266F` / `0x2696`) can explicitly replace an
+entire addressed word and recompute its checksum. Restoring a raw dump can
+therefore replace the bit as well. `EEINIT`/`ROMUPD` can restore factory
+defaults, clearing all of bits 10–31. Neither operation interprets the high
+bits as individual stock settings. Changing any of these bits also changes
+the CONFIG checksum unless another change cancels it. There is
+no claim about unrelated ROM revisions, the unused capacity of the physical
+chip, or deliberately edited raw images. The dump tool accepts `A.01.03`
+and `A.02.03` for the 66332A and `A.01.04` and `A.02.04` for the supported
+663xB models (also without the `A.` prefix). It prints each upper CONFIG bit
+as a raw `0` or `1` with the `unsure` label, not as manual or AUTO. Binary
+exports are unchanged.
+
+**Allocated by the extended firmware.** The 66332A A.02.03 image stores the
+`OUTP:REL:POL AUTO` preference in **bit 10** (`AUTO_BIT` in
+[relay_mode.inc](common/relay_mode.inc), 1 = AUTO, 0 = manual). It writes the word
+with the stock pair writer and recomputes the CONFIG checksum, as COMP
+`RLYPON` does. Stock firmware ignores the bit, so after a downgrade the unit
+is in stock (manual) behaviour; `EEINIT`/`ROMUPD` or restoring an older raw
+dump selects manual mode. Bits 11–31 remain unallocated. For firmware
+revisions `A.02.03`/`A.02.04` the dump tool labels this bit as
+`OUTP:REL:POL AUTO (extended firmware)` (`RELAY_AUTO_BIT` in
+[getnvram.py](getnvram.py), kept equal to `AUTO_BIT` by a unit test); for stock
+revisions it stays an unsure raw bit.
+
+Do not treat the first word beyond the dump as a spare word. The stock
+diagnostic bounds checks are at `0x265E` / `0x2685`; those checks describe
+the **logical** image, not which serial EEPROM addresses are physically
+distinct. The [HP service manual, chapter 4](https://archive.org/details/hp_5962-8119)
+identifies an EEPROM on the A2 interface board but does not give a spare
+address in its description of that device. The other CONFIG payload words
+are not padding: they contain packed interface/status settings, a sample
+count, a sample interval and a calibration passcode. For example, on A the
+count is compared as a whole word (`0x3225`) and the interval as a float
+(`0x31E7`); setting a high bit in either is not a storage workaround.
+
+### Export formats and usage
+
 The Markdown export identifies each word's type and decodes TI C3x
 floating-point and signed integer values. Packed words show named fields and
 their numeric values; individual unidentified bits are marked "unsure".

@@ -4,7 +4,8 @@
   - [NVRAM dump tool for these PSUs](#nvram-dump-tool-for-these-psus)
   - [Extended ROM, Rebuilding the HP 663xB and 66332A firmware](#extended-rom-rebuilding-the-hp-663xb-and-66332a-firmware)
     - [What is changed](#what-is-changed)
-      - [Signed current and voltage with Relay Option 760](#signed-current-and-voltage-with-relay-option-760)
+      - [Relay polarity mode: `OUTP:REL:POL NORM|REV|AUTO`](#relay-polarity-mode-outprelpol-normrevauto)
+      - [Signed current and voltage with Relay Option 760 (AUTO mode)](#signed-current-and-voltage-with-relay-option-760-auto-mode)
         - [More details](#more-details)
       - [Front-panel voltage limits](#front-panel-voltage-limits)
     - [Status](#status)
@@ -76,6 +77,14 @@ options:
 
 Example outputs are given in the `nvram_*.bin` and `nvram_*.md` files.
 
+The exporter accepts the stock and extended ROMs for each supported model:
+01.03/02.03 for the 66332A, and 01.04/02.04 for the 6631B through 6634B.
+The Markdown dump reports the raw value of every CONFIG bit. For the extended
+02.03/02.04 revisions it labels bit 10 as the `OUTP:REL:POL AUTO` preference
+(see [Relay polarity mode](#relay-polarity-mode-outprelpol-normrevauto)). Every other bit 10–31, and
+bit 10 on stock revisions, is labelled `unsure` for stock use. See the
+[CONFIG word audit](CALIBRATION_EXPORT.md#relay-mode-investigation-stock-config-word-audit).
+
 ## Extended ROM, Rebuilding the HP 663xB and 66332A firmware
 
 A new ROM with transparent support for option 760 (relay board), allowing easy control of the output voltage polarity via keyboard, knob or SCPI. 
@@ -85,10 +94,22 @@ No more need to enter the Output menu or enter the `OUTP` SCPI commands.
 
 ### What is changed
 
-#### Signed current and voltage with Relay Option 760
+#### Relay polarity mode: `OUTP:REL:POL NORM|REV|AUTO`
+
+Implemented in both the 66332A A.02.03 and the 663xB A.02.04 images, from the shared [relay_mode.inc](common/relay_mode.inc).
+
+- `OUTP:REL:POL NORM` or `REV` selects **manual mode**: the stock polarity setter runs and every addition in the next section is disabled, so the unit behaves like the stock firmware. This is the default.
+- `OUTP:REL:POL AUTO` selects **AUTO mode**: the sign of the programmed voltage selects the polarity, as described below. The programmed polarity is kept until the next voltage.
+- `OUTP:REL:POL?` returns `NORM` or `REV` in manual mode and `AUTO_NORM` or `AUTO_REV` in AUTO mode.
+- The front-panel Output → `RELAY` polarity item offers `NORM`, `REV` and `AUTO`. COMP `POL 0`/`POL 1` select manual `REV`/`NORM`.
+- The mode is stored in bit 10 of the NVRAM CONFIG flags word, defined once in [relay_mode.inc](common/relay_mode.inc) (`AUTO_BIT`). It survives power cycles, `*RST`, `*SAV`/`*RCL`. Only a real mode change writes the EEPROM; it also clears the front-panel voltage limits. Leaving AUTO turns a staged signed `VOLT:TRIG` into an ordinary staged magnitude.
+- An acquisition started in manual mode cannot be fetched as a signed reading after switching to AUTO (error 603); measure again.
+- Without Option 760, `OUTP:REL:POL` and its query return −241 as in the stock firmware, and a stored AUTO bit has no effect.
+
+#### Signed current and voltage with Relay Option 760 (AUTO mode)
 
 - **User interface:** The front-panel `VOLT` editor shows the signed setpoint and lets the knob and arrow keys cross zero, without using the Output menu. Negative voltage selects `REV`; zero or positive selects `NORM`. The voltage and current meters follow applied polarity, swapping MAX/MIN and HIGH/LOW before negating in `REV`.
-- **SCPI:** Existing `VOLT` and `VOLT:TRIG` commands accept signed values up to the stock model limit in either direction, and their queries report the sign. `MIN` and `MAX` in `VOLT`, `VOLT?`, `VOLT:TRIG` and `VOLT:TRIG?` select the negative and positive limits. A triggered voltage changes polarity only when applied. Scalar voltage and current measurements report signed DC, MAX, MIN, HIGH and LOW; RMS and array readings are unchanged. `CURR` stays a positive limit and applies in both directions. `OUTP:REL:POL` still works as before.
+- **SCPI:** Existing `VOLT` and `VOLT:TRIG` commands accept signed values up to the stock model limit in either direction, and their queries report the sign. `MIN` and `MAX` in `VOLT`, `VOLT?`, `VOLT:TRIG` and `VOLT:TRIG?` select the negative and positive limits. A triggered voltage changes polarity only when applied. Scalar voltage and current measurements report signed DC, MAX, MIN, HIGH and LOW; RMS and array readings are unchanged. `CURR` stays a positive limit and applies in both directions. `OUTP:REL:POL NORM|REV` leaves AUTO mode (66332A A.02.03).
 - **NVRAM:** `*SAV` and `*RCL` preserve the immediate and triggered signs without arming a trigger on recall. The record layout, checksums and calibration data are unchanged. Existing presets remain readable, but stock firmware cannot decode the new marker used when the two saved polarities differ.
 - **Other changes:** The patch reuses the stock relay switching sequence. Without Option 760, voltage programming and readings work as in the stock firmware, with two exceptions: each voltage command or query first probes for the option, which adds a small delay, and recalling a preset saved with opposite immediate and triggered polarities (only possible with the option) restores the triggered voltage as a positive magnitude. The current setpoint, the `CC+`/`CC-` status bits, OVP, calibration and COMP `VSET` are unchanged.
 
@@ -112,7 +133,7 @@ Both explicit and implicit switching change the same polarity bit. The differenc
 
 | Path | What it changes |
 |---|---|
-| Explicit: front-panel Output → `RELAY NORM/REVERSE`, `OUTP:REL:POL`, COMP `POL` | Only the programmed polarity. This is still stock code; the setpoint magnitude is not touched. |
+| Explicit: front-panel Output → `RELAY NORM/REVERSE`, `OUTP:REL:POL NORM\|REV`, COMP `POL` | Only the programmed polarity, using the stock setter; the setpoint magnitude is not touched. On the 66332A A.02.03 this also leaves AUTO mode. |
 | Implicit: front-panel or SCPI `VOLT` with a negative value | Programmed polarity and magnitude together, in one protected update. Zero or positive selects `NORM`. |
 | Implicit: `VOLT:TRIG` with a negative value | Stores a pending polarity. It is applied together with the magnitude only when the trigger fires. |
 
@@ -135,7 +156,7 @@ There is only one current setpoint, and the stock range check keeps it positive.
 
 **The paths interact**
 
-- An explicit `REV` holds only until the next `VOLT`, front-panel or SCPI. That command decides the polarity again from its own sign, so a positive value switches back to `NORM`.
+- On the 66332A A.02.03, an explicit `NORM`/`REV` selects manual mode, so later `VOLT` commands no longer change the polarity. On the 663xB A.02.04, an explicit `REV` holds only until the next `VOLT`, which decides the polarity again from its own sign.
 - An implicit change also changes what the Output menu and `OUTP:REL:POL?` show.
 - For a short time while the relays switch, the setpoint already shows the new sign but measurements still use the old applied polarity.
 
@@ -159,11 +180,11 @@ Press **Protect** and scroll past the stock protection items to **`VLIM:LO`** an
 
 ### Status
 
-Both images passed the offline disassembly checks and emulator suites: [66332A: 253 checks](66332A/patch/verify/results/emulate_A0203.txt) and [663xB: 256 checks](663xB/analysis/README.md#rebuild-and-verify). Neither image has been tested on an instrument. In particular, display fit, the physical `Prot` indication and its duration still need a bench check.
+Both images, including the relay polarity mode, passed the offline disassembly checks, the GNU objdump listing comparison and the emulator suites: [66332A: 395 checks](66332A/patch/verify/results/emulate_A0203.txt) and [663xB: 398 checks](663xB/analysis/README.md#rebuild-and-verify). Neither image has been tested on an instrument. In particular, display fit, the physical `Prot` indication and its duration still need a bench check.
 
 ### How to build the target binaries
 
-Start at the workspace root with Python 3.10+ and GNU binutils 2.43.1 built for `tic4x-coff` (see [toolchain setup](#toolchain-setup)). For each model you need the stock image, its `patch/build_*.py` and `patch/signed_voltage.s`, and the shared [panel code](panel_limits.inc) and [menu descriptors](panel_menu.inc) at the root. These sources contain the **added patch**, not a disassembly of the stock ROM.
+Start at the workspace root with Python 3.10+ and GNU binutils 2.43.1 built for `tic4x-coff` (see [toolchain setup](#toolchain-setup)). For each model you need the stock image, its `patch/build_*.py` and `patch/signed_voltage.s`, and the shared [panel code](common/panel_limits.inc), [relay mode code](common/relay_mode.inc) and [menu descriptors](common/panel_menu.inc) in `common/`. These sources contain the **added patch**, not a disassembly of the stock ROM.
 
 ```sh
 # Use the supplied macOS arm64 tools, or substitute your own install prefix.
@@ -191,7 +212,7 @@ For a minimum build, use the inputs above and a working `tic4x-coff` binutils to
 |---|---|
 | `663xB/663xB-A.01.04.BIN`; `66332A/66332A-A.01.03.BIN` | Matching stock ROMs, required to build the corresponding `663xB-A.02.04.BIN` and `66332A-A.02.03.BIN` targets. `663xB` here refers to the 6632B, 6633B and 6634B family. |
 | `663xB/patch/build_a0204.py`, `663xB/patch/signed_voltage.s`; `66332A/patch/build_a0203.py`, `66332A/patch/signed_voltage.s` | Model-specific patch builders and source, required to build the targets. |
-| `panel_limits.inc`, `panel_menu.inc` | Front-panel implementation and menu data assembled into both targets. |
+| `common/panel_limits.inc`, `common/relay_mode.inc`, `common/panel_menu.inc` | Front-panel limits, relay polarity mode and menu data assembled into both targets. |
 | `66332A/tools/tic4x-coff-binutils*/` | Shared host toolchain: `bin/` contains the target-prefixed executables; `lib/`, `share/` and `tic4x-coff/` are installed support files. Built from GNU sources, not from firmware. A working equivalent toolchain may be used instead. |
 | `663xB/ghidra/scripts/`, `66332A/ghidra/scripts/` | Supplied, model-specific Java analysis scripts, needed only to regenerate the disassembly. Use the `663xB` scripts for the B family and the `66332` scripts for the A. |
 | `66332A/ghidra/TMS320C3x/` | Shared Ghidra processor extension, needed only to regenerate the disassembly and not extracted from either ROM. `data/languages/` holds the SLEIGH source and language/compiler specifications; `.sla` is compiled and `.sla.lock` is not a source input. Use this adapted module for **both** models. |
