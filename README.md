@@ -180,6 +180,10 @@ Press **Protect** and scroll past the stock protection items to **`VLIM:LO`** an
 
 ### Status
 
+For instruments already running the extended ROM, use the [66332A bench
+plan](tests/66332A.md) or [6634B bench plan](tests/6634B.md). Each includes
+PyVISA checks and a front-panel worksheet; the plans are not hardware results.
+
 Both images, including the relay polarity mode, passed the offline disassembly checks, the GNU objdump listing comparison and the emulator suites: [66332A: 395 checks](66332A/patch/verify/results/emulate_A0203.txt) and [663xB: 398 checks](663xB/analysis/README.md#rebuild-and-verify). Neither image has been tested on an instrument. In particular, display fit, the physical `Prot` indication and its duration still need a bench check.
 
 ### How to build the target binaries

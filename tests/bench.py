@@ -1,0 +1,751 @@
+"""Run SCPI acceptance tests on a 66332A or 6634B with extended firmware.
+
+The logic phase tests model endpoints with the output disabled. The source
+phase requires a terminal voltmeter and uses at most 2 V. The loaded source
+and assisted sink phases also require a series ammeter. Sink testing needs
+a reverse-blocked external supply. Failed comparisons raise ValueError;
+VISA communication failures propagate to the operator.
+"""
+
+import argparse
+import math
+import sys
+import time
+from collections.abc import Generator, Sequence
+from contextlib import ExitStack, closing, contextmanager
+
+import pyvisa
+from pyvisa.resources import MessageBasedResource
+
+# Revision, nominal programming endpoint (not a source test voltage).
+MODELS: dict[str, tuple[str, float]] = {
+    "66332A": ("02.03", 20.475),
+    "6634B": ("02.04", 102.380),
+}
+METERS: set[str] = {"34401A", "34465A"}
+V_TOL = 0.05
+I_TOL = 0.003
+V_READ = "MEAS:VOLT:DC? 10,0.001"
+I_READ = "MEAS:CURR:DC? 0.1,0.00001"
+
+
+def equal(label: str, actual: object, expected: object) -> None:
+    """Check a result that must match exactly.
+
+    Args:
+        label: Description of the check for the failure report.
+        actual: Observed value.
+        expected: Required value.
+
+    Raises:
+        ValueError: The observed and required values differ.
+    """
+    if actual != expected:
+        raise ValueError(f"{label}: expected {expected!r}, got {actual!r}")
+
+
+def near(label: str, actual: float, expected: float, tolerance: float) -> None:
+    """Check a numeric reading using an absolute tolerance.
+
+    Args:
+        label: Description of the reading for the failure report.
+        actual: Observed reading.
+        expected: Reference value in the same units.
+        tolerance: Maximum permitted absolute difference, inclusive.
+
+    Raises:
+        ValueError: The reading is non-finite or outside tolerance.
+    """
+    if not math.isfinite(actual) or not math.isclose(
+        actual, expected, rel_tol=0, abs_tol=tolerance
+    ):
+        raise ValueError(
+            f"{label}: expected {expected:g} +/- {tolerance:g}, got {actual:g}"
+        )
+
+
+class Instrument:
+    """Log SCPI traffic and check replies on an already-open VISA resource.
+
+    The caller owns the resource. All methods that communicate with the
+    instrument propagate VISA errors rather than treating them as test results.
+    """
+
+    def __init__(self, io: MessageBasedResource, role: str) -> None:
+        """Associate the VISA session with its name in the bench log.
+
+        Args:
+            io: Open, message-based PSU or DMM session.
+            role: Name distinguishing this instrument's readings in the log.
+        """
+        self.io = io
+        self.role = role
+
+    def query(self, command: str) -> str:
+        """Send a query without consuming the instrument's error queue.
+
+        Args:
+            command: SCPI query expecting a text response.
+
+        Returns:
+            The full, stripped response; only the log preview is shortened.
+        """
+        answer = self.io.query(command).strip()
+        preview = (
+            answer if len(answer) < 160 else f"{answer[:75]}... ({len(answer)} chars)"
+        )
+        print(f"{self.role} {command} -> {preview}", flush=True)
+        return answer
+
+    def error(self, expected: int = 0) -> None:
+        """Consume and check one SCPI error queue entry.
+
+        Args:
+            expected: Required numeric code; zero means no error.
+
+        Raises:
+            ValueError: The reply has a malformed or unexpected error code.
+        """
+        reply = self.query("SYST:ERR?")
+        equal(
+            f"{self.role} error queue: {reply}", int(reply.split(",", 1)[0]), expected
+        )
+
+    def send(self, command: str, error: int = 0) -> None:
+        """Write a SCPI command and verify its outcome.
+
+        Args:
+            command: Command that does not return data.
+            error: Expected error code. After an expected rejection, the
+                following queue entry must be clear.
+
+        Raises:
+            ValueError: The instrument's error queue differs from expectation.
+        """
+        print(f"{self.role} {command}", flush=True)
+        self.io.write(command)
+        self.error(error)
+        if error:
+            self.error()
+
+    def rejected_query(self, command: str, code: int) -> None:
+        """Check a rejected query without generating a second bus error.
+
+        Args:
+            command: Query expected to produce no data.
+            code: Required SCPI rejection code.
+
+        Raises:
+            ValueError: A reply is available or the error queue is incorrect.
+        """
+        # No result is expected. Serial poll avoids a read on an empty GPIB
+        # output queue. MAV is bit 4 (663x Programming Guide, Table 4-7).
+        print(f"{self.role} {command} (expect no result, error {code})", flush=True)
+        self.io.write(command)
+        until = time.monotonic() + 0.5
+        while time.monotonic() < until:
+            if self.io.read_stb() & 16:
+                raise ValueError(f"{command} unexpectedly returned {self.io.read()!r}")
+            time.sleep(0.05)
+        self.error(code)
+        self.error()
+
+    def text(self, command: str) -> str:
+        """Read a result and verify that the query succeeded.
+
+        Args:
+            command: SCPI query expecting a text response.
+
+        Returns:
+            The stripped response.
+
+        Raises:
+            ValueError: The instrument did not report a clear error queue.
+        """
+        answer = self.query(command)
+        self.error()
+        return answer
+
+    def check(self, query: str, expected: float, tolerance: float = 0.0005) -> None:
+        """Compare a numeric SCPI reply against a reference.
+
+        Args:
+            query: SCPI query returning one number.
+            expected: Reference value in the query's units.
+            tolerance: Maximum absolute difference; use zero for status flags.
+
+        Raises:
+            ValueError: The query failed or the reply is invalid or out of tolerance.
+        """
+        near(f"{self.role} {query}", float(self.text(query)), expected, tolerance)
+
+    def idn(self) -> list[str]:
+        """Read the instrument identity without changing its configuration.
+
+        Returns:
+            Stripped comma-separated identity fields in instrument order.
+
+        Raises:
+            ValueError: The identification contains fewer than four fields.
+        """
+        fields = [x.strip() for x in self.query("*IDN?").split(",")]
+        if len(fields) < 4:
+            raise ValueError(f"Malformed {self.role} *IDN?: {fields!r}")
+        return fields
+
+
+def polarity(p: Instrument, value: str) -> None:
+    """Check the requested relay polarity, not its physical position.
+
+    Args:
+        p: PSU under test.
+        value: Expected manual or AUTO polarity token.
+
+    Raises:
+        ValueError: The query fails or returns a different token.
+    """
+    equal("programmed polarity", p.text("OUTP:REL:POL?"), value)
+
+
+@contextmanager
+def prepared(
+    p: Instrument, model: str, relay: bool, *, off_meter: Instrument | None = None
+) -> Generator[None, None, None]:
+    """Check the fixture before any change and shut it down after the phase.
+
+    Args:
+        p: PSU under test.
+        model: Expected model from the CLI.
+        relay: Whether Option 760 is physically fitted.
+        off_meter: In the sink phase, check for external voltage before either
+            reset. Do not change relay settings on a still-driven terminal.
+
+    Yields:
+        None, after verifying identity, resetting and confirming output off.
+
+    Raises:
+        ValueError: A precondition or cleanup check fails.
+        KeyError: The model has no test profile.
+    """
+    fields = p.idn()
+    equal("PSU model", fields[1], model)
+    equal("PSU firmware", fields[-1].removeprefix("A."), MODELS[model][0])
+    p.error()  # Report startup faults rather than clearing them with *CLS.
+    p.check("CAL:STAT?", 0, 0)
+    p.check("OUTP?", 0, 0)
+    if off_meter is not None:
+        off_meter.check(V_READ, 0, V_TOL)
+    original = None
+    if relay:
+        original = p.text("OUTP:REL:POL?")
+        if original not in {"NORM", "REV", "AUTO_NORM", "AUTO_REV"}:
+            raise ValueError(f"Unknown relay mode {original!r}")
+    else:
+        p.rejected_query("OUTP:REL:POL?", -241)
+
+    try:
+        p.send("*RST")
+        p.check("*OPC?", 1, 0)
+        p.check("OUTP?", 0, 0)
+        yield
+    finally:
+        # OFF goes out even if the test failed with a VISA or parsing error.
+        print(
+            "CLEANUP: switching output off; verify at the bench if communication fails",
+            flush=True,
+        )
+        p.io.write("OUTP OFF")
+        equal("cleanup OUTP?", int(p.query("OUTP?")), 0)
+        if off_meter is not None:
+            time.sleep(1)
+            off_meter.check(V_READ, 0, V_TOL)
+        p.send("*RST")
+        p.check("*OPC?", 1, 0)
+        p.check("OUTP?", 0, 0)
+        p.check("VOLT?", 0)
+        if original:
+            mode = "AUTO" if original.startswith("AUTO_") else original
+            p.send(f"OUTP:REL:POL {mode}")
+            polarity(p, "AUTO_NORM" if mode == "AUTO" else mode)
+
+
+def unsigned(p: Instrument, vmax: float) -> None:
+    """Test stock immediate and staged programming with the output disabled.
+
+    Args:
+        p: PSU in manual mode or without Option 760.
+        vmax: Model-specific positive endpoint in volts.
+
+    Raises:
+        ValueError: A range, rejection code or retained setpoint is incorrect.
+    """
+    p.send("VOLT 1")
+    p.send("VOLT:TRIG 2")
+    for command, previous in (("VOLT", 1), ("VOLT:TRIG", 2)):
+        p.check(command + "? MIN", 0)
+        p.check(command + "? MAX", vmax, 0.01)
+        p.send(command + " -1", -222)
+        p.check(command + "?", previous)
+
+
+def logic(p: Instrument, model: str, relay: bool, slot: int | None) -> None:
+    """Exercise programming, triggers and optional preset recall with output off.
+
+    Args:
+        p: Prepared PSU with no load connected.
+        model: Model profile defining the programming endpoints.
+        relay: Whether Option 760 is fitted.
+        slot: Operator-authorised preset (1 to 3) to overwrite, or None to skip.
+
+    Raises:
+        ValueError: The instrument fails an acceptance check.
+        KeyError: The model has no test profile.
+    """
+    vmax = MODELS[model][1]
+    if not relay:
+        p.send("OUTP:REL:POL AUTO", -241)
+        unsigned(p, vmax)
+        return
+    p.send("OUTP:REL:POL NORM")
+    polarity(p, "NORM")
+    p.send("OUTP:REL:POL REV")
+    unsigned(p, vmax)
+    polarity(p, "REV")
+    p.send("OUTP:REL:POL AUTO")
+    polarity(p, "AUTO_REV")
+    p.send("*RST")
+    p.check("*OPC?", 1, 0)
+    p.check("OUTP?", 0, 0)
+    polarity(p, "AUTO_NORM")
+
+    for cmd in ("VOLT", "VOLT:TRIG"):
+        for keyword, sign in (("MIN", -1), ("MAX", 1)):
+            p.check(f"{cmd}? {keyword}", sign * vmax, 0.01)
+            p.send(f"{cmd} {keyword}")
+            p.check(cmd + "?", sign * vmax, 0.01)
+            pol = "AUTO_REV" if cmd == "VOLT" and sign == -1 else "AUTO_NORM"
+            polarity(p, pol)
+            # Reject the opposite sign outside the stock range tolerance.
+            p.send(f"{cmd} {-sign * (vmax + 1):.3f}", -222)
+            p.check(cmd + "?", sign * vmax, 0.01)
+            polarity(p, pol)
+    p.send("VOLT 1")
+    p.send("VOLT:TRIG -2")
+    p.check("VOLT?", 1)
+    p.check("VOLT:TRIG?", -2)
+    polarity(p, "AUTO_NORM")
+    p.send("INIT")
+    p.send("*TRG")
+    p.check("*OPC?", 1, 0)
+    p.check("VOLT?", -2)
+    polarity(p, "AUTO_REV")
+    p.send("VOLT 0")
+    polarity(p, "AUTO_NORM")
+    p.send("VOLT:TRIG -1")
+    p.send("OUTP:REL:POL NORM")
+    p.check("VOLT:TRIG?", 1)
+    if slot is None:
+        print("SKIP: preset write/recall (no expendable slot selected)")
+        return
+    p.send("OUTP:REL:POL AUTO")
+    for immediate, staged in ((1, -2), (-1, 2)):
+        p.send(f"VOLT {immediate}")
+        p.send(f"VOLT:TRIG {staged}")
+        p.check("OUTP?", 0, 0)
+        p.send(f"*SAV {slot}")
+        p.send("VOLT 0")
+        p.send("VOLT:TRIG 0")
+        p.send(f"*RCL {slot}")
+        p.check("OUTP?", 0, 0)
+        polarity(p, "AUTO_NORM" if immediate > 0 else "AUTO_REV")
+        p.check("VOLT?", immediate)
+        p.check("VOLT:TRIG?", staged)
+        equal("recall must not arm a trigger", int(p.text("STAT:OPER:COND?")) & 32, 0)
+        # Initiate without restaging: even a subsequent trigger must not
+        # apply the recalled marker as a pending voltage.
+        p.send("INIT")
+        p.send("*TRG")
+        p.check("*OPC?", 1, 0)
+        p.check("VOLT?", immediate)
+    p.send("OUTP:REL:POL NORM")
+    p.send(f"*RCL {slot}")
+    polarity(p, "REV")  # Preset restored the polarity, not its saved AUTO preference.
+
+
+def sweep_step(p: Instrument, channel: str, start: float, finish: float) -> None:
+    """Apply a voltage step during a bus-triggered 66332A acquisition.
+
+    Args:
+        p: PSU configured for a sweep longer than the step delay.
+        channel: Measurement function, VOLT or CURR.
+        start: Settled voltage before the acquisition, in volts.
+        finish: Requested voltage during the acquisition, in volts.
+
+    Raises:
+        ValueError: A command fails or completion is not confirmed.
+    """
+    p.send(f"VOLT {start}")
+    time.sleep(1)
+    p.send(f'SENS:FUNC "{channel}"')
+    p.send("INIT:NAME ACQ")
+    p.send("TRIG:ACQ")
+    time.sleep(0.35)
+    p.send(f"VOLT {finish}")
+    p.check("*OPC?", 1, 0)
+
+
+def buffered(p: Instrument, loaded: bool) -> None:
+    """Verify acquisition polarity, mixed-sweep rejection and recovery.
+
+    Args:
+        p: Energised 66332A in AUTO mode; the 6634B does not support these fetches.
+        loaded: Whether the 100 ohm resistor is fitted for current measurements.
+
+    Raises:
+        ValueError: Acquired data, statistics or rejection codes fail a check.
+    """
+    print("66332A: acquisition tags, mixed sweep and recovery")
+    p.send("VOLT 2")
+    time.sleep(1)
+    p.check("MEAS:VOLT?", 2, V_TOL)
+    p.send("VOLT -2")
+    time.sleep(1)
+    p.check("FETC:VOLT?", 2, V_TOL)  # Old acquisition, not new polarity.
+    p.check("MEAS:VOLT?", -2, V_TOL)
+    p.send("SENS:SWE:POIN 1024")
+    p.send("SENS:SWE:TINT 0.00156")
+    p.send("TRIG:ACQ:SOUR BUS")
+    sweep_step(p, "VOLT", -2, 2)
+    p.rejected_query("FETC:VOLT?", 603)
+    p.check("MEAS:VOLT?", 2, V_TOL)
+
+    for channel in ("VOLT", "CURR") if loaded else ("VOLT",):
+        # Two negative plateaus in ONE buffer. Manual REV exposes the stock
+        # statistics of those very samples, not of a second noisy acquisition.
+        sweep_step(p, channel, -1, -2)
+        stats = ("DC", "MIN", "MAX", "LOW", "HIGH", "ACDC")
+        signed = {s: float(p.text(f"FETC:{channel}:{s}?")) for s in stats}
+        raw = [float(v) for v in p.text(f"FETC:ARR:{channel}?").split(",")]
+        equal("raw sample count", len(raw), 1024)
+        scale = 1 if channel == "VOLT" else 0.01
+        for label, low, high in (("extrema", "MIN", "MAX"), ("levels", "LOW", "HIGH")):
+            if not signed[high] - signed[low] > 0.6 * scale:
+                raise ValueError(f"{channel}: two {label} not resolved: {signed}")
+        near("unsigned raw first plateau", raw[0], scale, V_TOL * scale + 0.002)
+        near("unsigned raw last plateau", raw[-1], 2 * scale, V_TOL * scale + 0.002)
+        p.send("OUTP:REL:POL REV")
+        for s, mirror in zip(stats, ("DC", "MAX", "MIN", "HIGH", "LOW", "ACDC")):
+            stock = float(p.text(f"FETC:{channel}:{mirror}?"))
+            near(
+                f"buffered {channel}:{s}",
+                signed[s],
+                stock if s == "ACDC" else -stock,
+                1e-5,
+            )
+        p.check(f"MEAS:{channel}?", 2 * scale, V_TOL if channel == "VOLT" else I_TOL)
+        p.send("OUTP:REL:POL AUTO")
+        p.rejected_query(f"FETC:{channel}?", 603)  # Manual acquisition is untagged.
+        p.check(f"MEAS:{channel}?", -2 * scale, V_TOL if channel == "VOLT" else I_TOL)
+
+
+def source(
+    p: Instrument,
+    model: str,
+    relay: bool,
+    voltmeter: Instrument,
+    ammeter: Instrument | None,
+) -> None:
+    """Check low-voltage terminal behaviour against independent measurements.
+
+    Args:
+        p: Prepared PSU, initially off.
+        model: Model under test; only the 66332A runs buffered measurements.
+        relay: Whether Option 760 is fitted.
+        voltmeter: DMM across the switched output terminals.
+        ammeter: DMM in series with the 100 ohm resistor, or None for the
+            unloaded voltage check.
+
+    Raises:
+        ValueError: A setpoint, limit, status or reading fails a check.
+    """
+
+    def point(terminal: float, displayed: float) -> None:
+        """Check terminal and displayed volts separately: manual REV signs differ."""
+        time.sleep(1)
+        v = float(voltmeter.text(V_READ))
+        near("DMM terminal voltage", v, terminal, V_TOL)
+        p.check("VOLT?", displayed)
+        p.check("MEAS:VOLT?", displayed, V_TOL)
+        p.check("CURR?", 0.05)
+        if ammeter is not None:
+            current = float(ammeter.text(I_READ))
+            near("series DMM vs V/100 ohm", current, v / 100, I_TOL)
+            p.check("MEAS:CURR?", -current if terminal != displayed else current, I_TOL)
+
+    p.send("VOLT 0")
+    p.send("VOLT:PROT 3")
+    p.send("CURR 0.05")
+    p.send("CURR:TRIG 0.05")
+    p.check("VOLT:PROT?", 3, 0.02)
+    p.check("CURR?", 0.05)
+    p.check("CURR:TRIG?", 0.05)
+    p.check("VOLT?", 0)
+    voltmeter.check(V_READ, 0, V_TOL)
+    if ammeter is not None:
+        ammeter.check(I_READ, 0, I_TOL)
+    if relay:
+        p.send("OUTP:REL:POL NORM")
+    p.send("OUTP ON")
+    p.check("OUTP?", 1, 0)
+    p.send("VOLT 2")
+    point(2, 2)
+    if not relay:
+        return
+    p.send("OUTP:REL:POL REV")
+    point(-2, 2)
+    p.send("OUTP:REL:POL AUTO")
+    p.send("VOLT 2")
+    p.send("VOLT:TRIG -2")
+    p.check("VOLT:TRIG?", -2)
+    polarity(p, "AUTO_NORM")
+    point(2, 2)
+    p.send("INIT")
+    p.send("*TRG")
+    p.check("*OPC?", 1, 0)
+    polarity(p, "AUTO_REV")
+    point(-2, -2)
+    if ammeter is not None:
+        p.send("CURR 0.01")  # 100 ohm resistor would draw 20 mA in CV.
+        time.sleep(1)
+        p.check("CURR?", 0.01)
+        current = float(ammeter.text(I_READ))
+        near("series DMM at current limit", current, -0.01, I_TOL)
+        dut_current = float(p.text("MEAS:CURR?"))
+        near("DUT at current limit", dut_current, -0.01, I_TOL)
+        near("DUT vs series DMM at current limit", dut_current, current, I_TOL)
+        voltmeter.check(V_READ, -1, 0.15)  # Allows series meter burden.
+        equal(
+            "REV source-limiting: CC+ set and CC- clear",
+            int(p.text("STAT:OPER:COND?")) & (1024 | 2048),
+            1024,
+        )
+        p.send("CURR 0.05")
+    p.send("VOLT 0")
+    polarity(p, "AUTO_NORM")
+    point(0, 0)
+    if model == "66332A":
+        buffered(p, ammeter is not None)
+    if ammeter is None:
+        print("SKIP: signed load-current tests (no 100 ohm fixture selected)")
+
+
+def _confirm(action: str, token: str) -> None:
+    """Require a deliberate operator acknowledgement, never a default Enter."""
+    if input(f"{action}\nType {token} to continue: ").strip() != token:
+        raise ValueError("Operator did not confirm; aborting the sink test")
+
+
+def sink(p: Instrument, voltmeter: Instrument, ammeter: Instrument) -> None:
+    """Verify signed sink current at both DUT polarities with manual excitation.
+
+    Args:
+        p: Prepared Option 760 PSU, output off and external branch isolated.
+        voltmeter: DC voltmeter across the fixed DUT terminals, HI at DUT +.
+        ammeter: Series DMM with its current input permanently facing DUT +.
+
+    Raises:
+        ValueError: Confirmation, regulation, current direction or magnitude
+            check failed. VISA errors and operator interruptions propagate.
+        EOFError: The operator prompt lost its input stream.
+    """
+    # The 4 V source is below OVP even if the DUT stops regulating. Its own
+    # current limit and the series resistor bound fault current; neither
+    # prevents backfeed. That is the external series diode's job.
+    p.send("VOLT:PROT 5")
+    p.check("VOLT:PROT?", 5, 0.02)
+    p.send("CURR 0.05")
+    p.check("CURR?", 0.05)
+    p.send("OUTP:REL:POL AUTO")
+    for sign, forward, ret in ((1, "ammeter LO", "DUT -"), (-1, "DUT -", "ammeter LO")):
+        target = sign * 2
+        p.check("OUTP?", 0, 0)
+        voltmeter.check(V_READ, 0, V_TOL)
+        _confirm(
+            f"Both outputs OFF, discharged, two-pole switch OPEN. Wire the protected "
+            f"branch A (diode + resistor) to {forward}, B (AUX -) to {ret}. "
+            "Keep the ammeter current jack at DUT +. No parallel load. "
+            "Verify AUX set to 4 V / 20 mA, diode anode at AUX +, band towards A.",
+            "WIRED",
+        )
+        voltmeter.check(V_READ, 0, V_TOL)
+        p.send(f"VOLT {target}")
+        p.check("VOLT?", target)
+        polarity(p, "AUTO_NORM" if sign == 1 else "AUTO_REV")
+        p.send("OUTP ON")
+        p.check("*OPC?", 1, 0)
+        voltmeter.check(V_READ, target, V_TOL)
+        ammeter.check(I_READ, 0, I_TOL)
+        try:
+            _confirm(
+                f"DUT verified at {target:+d} V. With the switch OPEN, enable AUX "
+                "and verify 4.0 V on its panel. Hold the normally-open switch "
+                "closed for the readings; release immediately on a fault.",
+                "MEASURE",
+            )
+            time.sleep(1)
+            current = float(ammeter.text(I_READ))
+            # Positive terminal voltage needs inward current; negative voltage
+            # needs outward current. A near-zero reading cannot prove sinking.
+            if not 0.007 <= -sign * current <= 0.021:
+                raise ValueError(
+                    f"At {target:+d} V expected {-sign:+d} current sign and "
+                    f"7..21 mA magnitude on the series DMM; got {current:g} A"
+                )
+            voltmeter.check(V_READ, target, V_TOL)
+            p.check("MEAS:VOLT?", target, V_TOL)
+            p.check("MEAS:CURR?", current, I_TOL)
+        finally:
+            print(
+                "RELEASE the external branch switch NOW and turn AUX OFF.", flush=True
+            )
+        _confirm("Confirm both switch poles OPEN and AUX output OFF.", "ISOLATED")
+        ammeter.check(I_READ, 0, I_TOL)
+        p.send("OUTP OFF")
+        p.check("*OPC?", 1, 0)
+        voltmeter.check(V_READ, 0, V_TOL)
+        print(f"PASS sink point: DUT {target:+d} V, series DMM {current:+.5f} A")
+
+
+def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Validate fixture and phase selections before opening a VISA session.
+
+    Args:
+        argv: Arguments excluding the program name, or None to use the CLI.
+
+    Returns:
+        Parsed arguments for the selected phase.
+
+    Raises:
+        SystemExit: Help was requested or the argument combination is invalid.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", choices=MODELS)
+    parser.add_argument("phase", choices=("logic", "source", "sink"))
+    parser.add_argument("--psu", required=True, help="PSU VISA resource")
+    parser.add_argument(
+        "--relay",
+        required=True,
+        choices=("present", "absent"),
+        help="expected physical Option 760 configuration (not *OPT?)",
+    )
+    parser.add_argument("--backend", default="", help="VISA backend, e.g. @py")
+    parser.add_argument(
+        "--overwrite-slot",
+        type=int,
+        choices=(1, 2, 3),
+        help="logic only: permanently overwrite this expendable preset",
+    )
+    parser.add_argument(
+        "--voltmeter",
+        help="DMM VISA resource, e.g., 34401A or 34465A across output; required for source and sink",
+    )
+    parser.add_argument(
+        "--load-100-ohm",
+        action="store_true",
+        help="source only: 100 ohm parallel load fitted",
+    )
+    parser.add_argument(
+        "--ammeter",
+        help="DMM VISA resource, e.g., 34401A or 34465A in series with load or external supply; required for source and sink",
+    )
+    args = parser.parse_args(argv)
+    if args.phase == "source":
+        if not args.voltmeter or args.overwrite_slot is not None:
+            parser.error("source requires --voltmeter and cannot overwrite presets")
+        if bool(args.ammeter) != args.load_100_ohm:
+            parser.error("source requires --load-100-ohm and --ammeter together")
+    elif args.phase == "sink":
+        if args.relay != "present" or not args.voltmeter or not args.ammeter:
+            parser.error("sink requires Option 760, --voltmeter and --ammeter")
+        if args.load_100_ohm or args.overwrite_slot is not None:
+            parser.error(
+                "sink uses a series resistor, no parallel load or preset writes"
+            )
+    elif args.voltmeter or args.ammeter or args.load_100_ohm:
+        parser.error("logic runs with the fixture disconnected")
+    if args.overwrite_slot is not None and args.relay != "present":
+        parser.error("signed preset tests require Option 760")
+    return args
+
+
+def main() -> None:
+    """Run the selected phase and report success only after cleanup.
+
+    Raises:
+        SystemExit: Help was requested or command-line arguments are invalid.
+        ValueError: A resource, instrument identity or test result is unsuitable.
+        pyvisa.errors.VisaIOError: Communication with an instrument failed.
+    """
+    args = arguments()
+    relay = args.relay == "present"
+    if args.phase == "sink":
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise ValueError("sink requires an attended terminal with visible prompts")
+        _confirm(
+            "Read the sink fixture instructions in tests/README.md. Remove the "
+            "parallel load. Both outputs OFF and discharged; AUX physically "
+            "isolated. Confirm floating AUX, verified series blocking diode, "
+            "100 ohm series resistor and normally-open two-pole switch.",
+            "READY",
+        )
+    with ExitStack() as stack:
+        rm = stack.enter_context(closing(pyvisa.ResourceManager(args.backend)))
+
+        def connect(address: str, role: str) -> Instrument:
+            """Open a named VISA resource whose lifetime belongs to this run."""
+            io = stack.enter_context(closing(rm.open_resource(address)))
+            if not isinstance(io, MessageBasedResource):
+                # The caller supplied a valid string type but an unsuitable address.
+                raise ValueError(f"{address}: expected a message-based VISA resource")  # noqa: TRY004
+            io.timeout = 10000
+            io.write_termination = "\n"
+            io.read_termination = "\n"
+            return Instrument(io, role)
+
+        p = connect(args.psu, "PSU")
+        meters: dict[str, Instrument] = {}
+        identities: set[tuple[str, ...]] = set()
+        for role, address in (("voltmeter", args.voltmeter), ("ammeter", args.ammeter)):
+            if address:
+                meter = connect(address, role)
+                fields = meter.idn()
+                if fields[1] not in METERS or tuple(fields) in identities:
+                    raise ValueError(
+                        f"{role}: expected a distinct 34401A or 34465A, got {fields}"
+                    )
+                identities.add(tuple(fields))
+                meter.error()
+                meters[role] = meter
+        with prepared(
+            p,
+            args.model,
+            relay,
+            off_meter=meters["voltmeter"] if args.phase == "sink" else None,
+        ):
+            if args.phase == "logic":
+                logic(p, args.model, relay, args.overwrite_slot)
+            elif args.phase == "sink":
+                sink(p, meters["voltmeter"], meters["ammeter"])
+            else:
+                source(
+                    p,
+                    args.model,
+                    relay,
+                    meters["voltmeter"],
+                    meters.get("ammeter"),
+                )
+    print(f"PASS: {args.model} {args.phase}, relay {args.relay} (executed checks only)")
+
+
+if __name__ == "__main__":
+    main()

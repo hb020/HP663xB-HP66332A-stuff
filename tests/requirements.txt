@@ -1,0 +1,2 @@
+pyvisa
+pyvisa-py[gpib-ctypes] @ git+https://github.com/pyvisa/pyvisa-py.git@main
