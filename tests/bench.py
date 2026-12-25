@@ -91,6 +91,14 @@ class Instrument:
             The full, stripped response; only the log preview is shortened.
         """
         answer = self.io.query(command).strip()
+        # if the answer is a nice float, make it print in non-scientific format
+        try:
+            f = float(answer)
+            # this format is OK, small numbers are used in this program
+            print(f"{self.role} {command} -> {f:.6f}")
+            return answer
+        except ValueError:
+            pass
         preview = (
             answer if len(answer) < 160 else f"{answer[:75]}... ({len(answer)} chars)"
         )
@@ -127,6 +135,10 @@ class Instrument:
         self.error(error)
         if error:
             self.error()
+        else:
+            # any relay operation may require a short delay to settle.
+            if command.startswith("OUTP"):
+                time.sleep(0.5)
 
     def rejected_query(self, command: str, code: int) -> None:
         """Check a rejected query without generating a second bus error.
@@ -193,6 +205,37 @@ class Instrument:
             raise ValueError(f"Malformed {self.role} *IDN?: {fields!r}")
         return fields
 
+def wait_for_cc(p: Instrument, cc_plus: bool = False) -> bool:
+    """Wait for the PSU to enter a constant current mode.
+
+    Args:
+        p: PSU under test.
+        cc_plus: If True, CC+ mode is expected.
+                 If False, CC- mode is expected.
+
+    Returns:
+        True if the PSU is in constant current mode within the timeout, False otherwise.
+    """
+    print(f"{p.role} Waiting to enter constant current mode")
+    time.sleep(2)  # Initial large delay before polling for constant current mode
+    for _ in range(6):  # 3-second timeout with 0.5s polling interval
+        mode = p.text("STAT:OPER:COND?")
+        # This is a number that represents the current operating condition of the PSU.
+        # CV = 256
+        # CC+ = 1024
+        # CC- = 2048
+        mode = int(mode)
+        if cc_plus:
+            if (mode & 1024) and (mode & 256 == 0) and (mode & 2048 == 0):
+                print(f"{p.role} entered CC+ mode")
+                return True
+        else:
+            if (mode & 2048) and (mode & 256 == 0) and (mode & 1024 == 0):
+                print(f"{p.role} entered CC- mode")
+                return True
+        time.sleep(0.5)
+    print(f"{p.role} did not enter constant current mode")
+    return False
 
 def polarity(p: Instrument, value: str) -> None:
     """Check the requested relay polarity, not its physical position.
@@ -570,8 +613,10 @@ def source(
         point(-2, -2)
     if ammeter is not None:
         p.send("CURR 0.01")  # 100 ohm resistor would draw 20 mA in CV.
-        time.sleep(1)
         p.check("CURR?", 0.01)
+        # waiting for CC to kick in
+        if not wait_for_cc(p, True):
+            raise RuntimeError("PSU did not enter CC+ mode in time")
         current = float(ammeter.text(I_READ))
         near("series DMM at current limit", current, -0.01, I_TOL)
         dut_current = float(p.text("MEAS:CURR?"))
@@ -583,11 +628,6 @@ def source(
             I_TOL,
         )
         voltmeter.check(V_READ, -1, 0.15)  # Allows series meter burden.
-        equal(
-            "REV source-limiting: CC+ set and CC- clear",
-            int(p.text("STAT:OPER:COND?")) & (1024 | 2048),
-            1024,
-        )
         p.send("CURR 0.05")
     p.send("VOLT 0")
     polarity(p, "REV" if orig else "AUTO_NORM")
