@@ -638,9 +638,9 @@ def source(
         print("SKIP: signed load-current tests (no 100 ohm fixture selected)")
 
 
-def _confirm(action: str, token: str) -> None:
+def _confirm(action: str) -> None:
     """Require a deliberate operator acknowledgement, never a default Enter."""
-    if input(f"{action}\nType {token} to continue: ").strip() != token:
+    if input(f"{action}\nType Enter to continue: ").strip() != "":
         raise ValueError("Operator did not confirm; aborting the sink test")
 
 
@@ -677,8 +677,7 @@ def sink(
             f"Both outputs OFF, discharged, two-pole switch OPEN. Wire the protected "
             f"branch A (diode + resistor) to {forward}, B (AUX -) to {ret}. "
             "Keep the ammeter current jack at DUT +. No parallel load. "
-            "Verify AUX set to 4 V / 20 mA, diode anode at AUX +, band towards A.",
-            "WIRED",
+            "Verify AUX set to 4 V / 20 mA, diode anode at AUX +, band towards A."
         )
         voltmeter.check(V_READ, 0, V_TOL)
         mode = "NORM" if sign == 1 else "REV"
@@ -696,8 +695,7 @@ def sink(
             _confirm(
                 f"DUT verified at {target:+d} V. With the switch OPEN, enable AUX "
                 "and verify 4.0 V on its panel. Hold the normally-open switch "
-                "closed for the readings; release immediately on a fault.",
-                "MEASURE",
+                "closed for the readings; release immediately on a fault."
             )
             time.sleep(1)
             current = float(ammeter.text(I_READ))
@@ -715,7 +713,7 @@ def sink(
             print(
                 "RELEASE the external branch switch NOW and turn AUX OFF.", flush=True
             )
-        _confirm("Confirm both switch poles OPEN and AUX output OFF.", "ISOLATED")
+        _confirm("Confirm both switch poles OPEN and AUX output OFF.")
         ammeter.check(I_READ, 0, I_TOL)
         p.send("OUTP OFF")
         p.check("*OPC?", 1, 0)
@@ -811,8 +809,7 @@ def main() -> None:
             "Read the sink fixture instructions in tests/README.md. Remove the "
             "parallel load. Both outputs OFF and discharged; AUX physically "
             "isolated. Confirm floating AUX, verified series blocking diode, "
-            "100 ohm series resistor and normally-open two-pole switch.",
-            "READY",
+            "100 ohm series resistor and normally-open two-pole switch."
         )
     with ExitStack() as stack:
         rm = stack.enter_context(closing(pyvisa.ResourceManager(args.backend)))

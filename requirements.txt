@@ -1,2 +1,2 @@
 pyvisa
-pyvisa-py
+pyvisa-py @ git+https://github.com/pyvisa/pyvisa-py.git@main
