@@ -19,3 +19,4 @@ docs/663x Users Guide_9018-01126.pdf
 docs/*.jpg
 docs/*.png
 docs/*.webp
+tests/*.sh

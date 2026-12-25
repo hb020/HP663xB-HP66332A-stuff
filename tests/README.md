@@ -1,8 +1,42 @@
-# Bench acceptance for installed A.02 firmware
+# Bench acceptance for original and extended firmware
 
 Start with the [66332A plan](66332A.md) or the [6634B plan](6634B.md). Both use
 [bench.py](bench.py). These are first-hardware functional checks, not a ROM
 installer, calibration procedure or certification against data-sheet accuracy.
+
+## Running the original firmware baseline
+
+Add `--orig` to any `logic`, `source` or `sink` command in the model plans.
+For example, with the output **off** and the fixture disconnected:
+
+```sh
+python tests/bench.py 66332A logic --orig --psu GPIB0::5::INSTR --relay present
+python tests/bench.py 6634B logic --orig --psu GPIB0::6::INSTR --relay absent
+```
+
+Use the actual relay configuration. `--orig` requires **A.01.03** on a
+66332A or **A.01.04** on a 6634B. Without it the runner requires A.02.03
+or A.02.04 respectively. It does not auto-detect a mode or waive the identity
+check. The same fixtures, isolation prompts, limits and cleanup apply.
+
+* **Logic:** Original immediate and triggered voltages are non-negative
+  magnitudes. Negative programming must give `-222`; a positive trigger
+  changes magnitude without reversing the relay. A missing relay must give
+  `-241` on a **manual** polarity command and query. An explicitly authorised
+  preset test saves and recalls magnitudes and, if fitted, the manual polarity.
+* **Source and sink:** With Option 760 the original ROM uses `NORM` and `REV`,
+  never `AUTO`. The four physical terminal quadrants and DMM signs in the table
+  below do not change. **Stock DUT readback is before the relay:** voltage is
+  positive at either non-zero operating point, current is positive when
+  sourcing and negative when sinking, even in REV. For example, a sinking DUT
+  at **-2 V** reads approximately **+2 V and negative current** internally,
+  while the terminal voltmeter reads **-2 V** and the series ammeter reads
+  **positive current**. Without 760 use only `logic` and positive `source`.
+* **Coverage:** The stock 66332A also fetches completed scalar measurements;
+  the 6634B uses immediate DC readings only. Mark AUTO, signed triggers and
+  presets, signed/mixed-sweep acquisition tags, panel voltage limits and AUTO
+  persistence **N/A** in the extended-firmware worksheets. A stock PASS is a
+  baseline, not acceptance of those extensions.
 
 ## Before connecting
 
@@ -61,7 +95,7 @@ Run `logic`, then `source --load-100-ohm`, **then** `sink` on the same instrumen
 Only the last phase uses the external source. All four signs refer to the fixed
 DUT terminals: `V = V(+) - V(-)` and positive `I` **leaves** DUT `+`.
 
-| Fixture in AUTO | DUT voltage | DUT current | DUT power `V × I` |
+| Fixture (AUTO on extended, manual on original) | Terminal voltage | Terminal current | DUT power `V × I` |
 |---|---:|---:|---|
 | Parallel 100 ohm resistor | +2 V | about +20 mA | Positive: sources |
 | Parallel 100 ohm resistor | -2 V | about -20 mA | Positive: sources |

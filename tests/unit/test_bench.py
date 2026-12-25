@@ -72,6 +72,101 @@ class BenchTest(unittest.TestCase):
             ],
         )
 
+    def test_orig_requires_matching_stock_revision_before_reset(self) -> None:
+        """Select exact stock builds, not any revision of the named PSU."""
+        for model, valid, wrong, extended in (
+            ("66332A", "A.01.03", "A.01.04", "A.02.03"),
+            ("6634B", "01.04", "01.03", "02.04"),
+        ):
+            for revision in (valid, wrong, extended):
+                with self.subTest(model=model, revision=revision):
+                    p = Mock()
+                    p.idn.return_value = ["HP", model, "0", revision]
+                    p.text.return_value = "REV"
+                    p.query.return_value = "0"
+                    if revision == valid:
+                        with bench.prepared(p, model, True, orig=True):
+                            p.send.assert_called_once_with("*RST")
+                        self.assertEqual(
+                            p.send.call_args_list[-1], call("OUTP:REL:POL REV")
+                        )
+                    else:
+                        with (
+                            self.assertRaisesRegex(ValueError, "PSU firmware"),
+                            bench.prepared(p, model, True, orig=True),
+                        ):
+                            self.fail("wrong firmware accepted")
+                        p.send.assert_not_called()
+                        p.io.write.assert_not_called()
+
+    def test_orig_logic_uses_stock_polarities_and_unsigned_trigger(self) -> None:
+        """The stock no-relay test must not send an AUTO token to its parser."""
+        for relay in (False, True):
+            with self.subTest(relay=relay):
+                p = Mock()
+                p.text.side_effect = ["NORM", "REV", "REV", "0", "REV"] if relay else []
+                bench.logic(p, "6634B", relay, 2 if relay else None, orig=True)
+                self.assertFalse(
+                    any("AUTO" in c.args[0] for c in p.send.call_args_list)
+                )
+                p.send.assert_any_call("VOLT:TRIG -1", -222)
+                p.send.assert_any_call("*TRG")
+                p.check.assert_any_call("VOLT?", 2)
+                if relay:
+                    p.send.assert_any_call("*RCL 2")
+                    p.check.assert_any_call("VOLT:TRIG?", 1)
+                else:
+                    p.send.assert_any_call("OUTP:REL:POL NORM", -241)
+                    self.assertFalse(
+                        any("*SAV" in c.args[0] for c in p.send.call_args_list)
+                    )
+
+    def test_orig_source_uses_regulator_sign_and_model_specific_fetch(self) -> None:
+        """Terminal current reverses; stock source readback stays positive."""
+        for model in ("66332A", "6634B"):
+            with self.subTest(model=model):
+                p, v, i = Mock(), Mock(), Mock()
+                v.text.side_effect = ["2", "-2", "0"]
+                i.text.side_effect = ["0.019", "-0.018", "-0.010", "0"]
+                p.text.side_effect = {
+                    "OUTP:REL:POL?": "REV",
+                    "MEAS:CURR?": "0.010",
+                    "STAT:OPER:COND?": "1024",
+                }.__getitem__
+                with patch.object(bench.time, "sleep"):
+                    bench.source(p, model, True, v, i, orig=True)
+                p.check.assert_any_call("MEAS:CURR?", 0.018, bench.I_TOL)
+                self.assertNotIn(call("OUTP:REL:POL AUTO"), p.send.call_args_list)
+                fetch = call("FETC:CURR?", 0.018, bench.I_TOL)
+                if model == "66332A":
+                    self.assertIn(fetch, p.check.call_args_list)
+                else:
+                    self.assertFalse(
+                        any(
+                            c.args[0].startswith("FETC") for c in p.check.call_args_list
+                        )
+                    )
+
+    def test_orig_sink_compares_negative_dut_current_at_both_polarities(self) -> None:
+        """Stock REV must not change the DMM sign convention or the sink fixture gates."""
+        p, v, i = Mock(), Mock(), Mock()
+        p.text.side_effect = ["NORM", "REV"]
+        i.text.side_effect = ["-0.013", "0.012"]
+        with (
+            patch("builtins.input", side_effect=["WIRED", "MEASURE", "ISOLATED"] * 2),
+            patch.object(bench.time, "sleep"),
+        ):
+            bench.sink(p, v, i, orig=True)
+        p.check.assert_any_call("MEAS:CURR?", -0.013, bench.I_TOL)
+        p.check.assert_any_call("MEAS:CURR?", -0.012, bench.I_TOL)
+        v.check.assert_any_call(bench.V_READ, -2, bench.V_TOL)
+        commands = p.send.call_args_list
+        self.assertLess(
+            commands.index(call("OUTP OFF")), commands.index(call("OUTP:REL:POL REV"))
+        )
+        self.assertNotIn(call("VOLT -2"), commands)
+        self.assertNotIn(call("OUTP:REL:POL AUTO"), commands)
+
     def test_rejected_fetch_requires_no_data_and_exact_scpi_error(self) -> None:
         """Reject spurious data or an unrelated error on a negative test."""
         device = Mock()

@@ -1,4 +1,4 @@
-"""Run SCPI acceptance tests on a 66332A or 6634B with extended firmware.
+"""Run SCPI acceptance tests on a 66332A or 6634B with extended or original firmware.
 
 The logic phase tests model endpoints with the output disabled. The source
 phase requires a terminal voltmeter and uses at most 2 V. The loaded source
@@ -17,10 +17,10 @@ from contextlib import ExitStack, closing, contextmanager
 import pyvisa
 from pyvisa.resources import MessageBasedResource
 
-# Revision, nominal programming endpoint (not a source test voltage).
-MODELS: dict[str, tuple[str, float]] = {
-    "66332A": ("02.03", 20.475),
-    "6634B": ("02.04", 102.380),
+# Original revision, extended revision, programming endpoint (not a source test voltage).
+MODELS: dict[str, tuple[str, str, float]] = {
+    "66332A": ("01.03", "02.03", 20.475),
+    "6634B": ("01.04", "02.04", 102.380),
 }
 METERS: set[str] = {"34401A", "34465A"}
 V_TOL = 0.05
@@ -209,7 +209,12 @@ def polarity(p: Instrument, value: str) -> None:
 
 @contextmanager
 def prepared(
-    p: Instrument, model: str, relay: bool, *, off_meter: Instrument | None = None
+    p: Instrument,
+    model: str,
+    relay: bool,
+    *,
+    orig: bool = False,
+    off_meter: Instrument | None = None,
 ) -> Generator[None, None, None]:
     """Check the fixture before any change and shut it down after the phase.
 
@@ -217,6 +222,7 @@ def prepared(
         p: PSU under test.
         model: Expected model from the CLI.
         relay: Whether Option 760 is physically fitted.
+        orig: Require the model's original ROM rather than its extended ROM.
         off_meter: In the sink phase, check for external voltage before either
             reset. Do not change relay settings on a still-driven terminal.
 
@@ -229,7 +235,8 @@ def prepared(
     """
     fields = p.idn()
     equal("PSU model", fields[1], model)
-    equal("PSU firmware", fields[-1].removeprefix("A."), MODELS[model][0])
+    stock, extended, _ = MODELS[model]
+    equal("PSU firmware", fields[-1].removeprefix("A."), stock if orig else extended)
     p.error()  # Report startup faults rather than clearing them with *CLS.
     p.check("CAL:STAT?", 0, 0)
     p.check("OUTP?", 0, 0)
@@ -238,7 +245,8 @@ def prepared(
     original = None
     if relay:
         original = p.text("OUTP:REL:POL?")
-        if original not in {"NORM", "REV", "AUTO_NORM", "AUTO_REV"}:
+        modes = ("NORM", "REV") if orig else ("NORM", "REV", "AUTO_NORM", "AUTO_REV")
+        if original not in modes:
             raise ValueError(f"Unknown relay mode {original!r}")
     else:
         p.rejected_query("OUTP:REL:POL?", -241)
@@ -288,7 +296,9 @@ def unsigned(p: Instrument, vmax: float) -> None:
         p.check(command + "?", previous)
 
 
-def logic(p: Instrument, model: str, relay: bool, slot: int | None) -> None:
+def logic(
+    p: Instrument, model: str, relay: bool, slot: int | None, *, orig: bool = False
+) -> None:
     """Exercise programming, triggers and optional preset recall with output off.
 
     Args:
@@ -296,21 +306,56 @@ def logic(p: Instrument, model: str, relay: bool, slot: int | None) -> None:
         model: Model profile defining the programming endpoints.
         relay: Whether Option 760 is fitted.
         slot: Operator-authorised preset (1 to 3) to overwrite, or None to skip.
+        orig: Check stock magnitude programming and manual relay behaviour.
 
     Raises:
         ValueError: The instrument fails an acceptance check.
         KeyError: The model has no test profile.
     """
-    vmax = MODELS[model][1]
-    if not relay:
-        p.send("OUTP:REL:POL AUTO", -241)
-        unsigned(p, vmax)
-        return
-    p.send("OUTP:REL:POL NORM")
-    polarity(p, "NORM")
-    p.send("OUTP:REL:POL REV")
+    _, _, vmax = MODELS[model]
+    if relay:
+        p.send("OUTP:REL:POL NORM")
+        polarity(p, "NORM")
+        p.send("OUTP:REL:POL REV")
+    else:
+        # AUTO is not even a valid polarity argument to the stock parser.
+        p.send("OUTP:REL:POL NORM" if orig else "OUTP:REL:POL AUTO", -241)
     unsigned(p, vmax)
-    polarity(p, "REV")
+    if relay:
+        polarity(p, "REV")
+    if orig:
+        # unsigned() left 1 V immediate and 2 V staged. A stock trigger
+        # changes the magnitude, not the independently selected relay polarity.
+        p.check("VOLT?", 1)
+        p.check("VOLT:TRIG?", 2)
+        # p.send("INIT")
+        p.send("*TRG")
+        p.check("*OPC?", 1, 0)
+        p.check("VOLT?", 1)
+        if relay:
+            polarity(p, "REV")
+        if slot is not None:
+            p.send("VOLT:TRIG 1")
+            p.check("OUTP?", 0, 0)
+            p.send(f"*SAV {slot}")
+            p.send("VOLT 0")
+            p.send("VOLT:TRIG 0")
+            if relay:
+                p.send("OUTP:REL:POL NORM")
+            p.send(f"*RCL {slot}")
+            p.check("OUTP?", 0, 0)
+            p.check("VOLT?", 2)
+            p.check("VOLT:TRIG?", 1)
+            equal(
+                "stock recall must leave trigger idle",
+                int(p.text("STAT:OPER:COND?")) & 32,
+                0,
+            )
+            if relay:
+                polarity(p, "REV")
+        return
+    if not relay:
+        return
     p.send("OUTP:REL:POL AUTO")
     polarity(p, "AUTO_REV")
     p.send("*RST")
@@ -454,6 +499,8 @@ def source(
     relay: bool,
     voltmeter: Instrument,
     ammeter: Instrument | None,
+    *,
+    orig: bool = False,
 ) -> None:
     """Check low-voltage terminal behaviour against independent measurements.
 
@@ -464,6 +511,7 @@ def source(
         voltmeter: DMM across the switched output terminals.
         ammeter: DMM in series with the 100 ohm resistor, or None for the
             unloaded voltage check.
+        orig: Use stock manual reversal and regulator-side readback signs.
 
     Raises:
         ValueError: A setpoint, limit, status or reading fails a check.
@@ -476,11 +524,16 @@ def source(
         near("DMM terminal voltage", v, terminal, V_TOL)
         p.check("VOLT?", displayed)
         p.check("MEAS:VOLT?", displayed, V_TOL)
+        if orig and model == "66332A":
+            p.check("FETC:VOLT?", displayed, V_TOL)
         p.check("CURR?", 0.05)
         if ammeter is not None:
             current = float(ammeter.text(I_READ))
             near("series DMM vs V/100 ohm", current, v / 100, I_TOL)
-            p.check("MEAS:CURR?", -current if terminal != displayed else current, I_TOL)
+            expected = -current if terminal != displayed else current
+            p.check("MEAS:CURR?", expected, I_TOL)
+            if orig and model == "66332A":
+                p.check("FETC:CURR?", expected, I_TOL)
 
     p.send("VOLT 0")
     p.send("VOLT:PROT 3")
@@ -503,17 +556,18 @@ def source(
         return
     p.send("OUTP:REL:POL REV")
     point(-2, 2)
-    p.send("OUTP:REL:POL AUTO")
-    p.send("VOLT 2")
-    p.send("VOLT:TRIG -2")
-    p.check("VOLT:TRIG?", -2)
-    polarity(p, "AUTO_NORM")
-    point(2, 2)
-    p.send("INIT")
-    p.send("*TRG")
-    p.check("*OPC?", 1, 0)
-    polarity(p, "AUTO_REV")
-    point(-2, -2)
+    if not orig:
+        p.send("OUTP:REL:POL AUTO")
+        p.send("VOLT 2")
+        p.send("VOLT:TRIG -2")
+        p.check("VOLT:TRIG?", -2)
+        polarity(p, "AUTO_NORM")
+        point(2, 2)
+        p.send("INIT")
+        p.send("*TRG")
+        p.check("*OPC?", 1, 0)
+        polarity(p, "AUTO_REV")
+        point(-2, -2)
     if ammeter is not None:
         p.send("CURR 0.01")  # 100 ohm resistor would draw 20 mA in CV.
         time.sleep(1)
@@ -521,8 +575,13 @@ def source(
         current = float(ammeter.text(I_READ))
         near("series DMM at current limit", current, -0.01, I_TOL)
         dut_current = float(p.text("MEAS:CURR?"))
-        near("DUT at current limit", dut_current, -0.01, I_TOL)
-        near("DUT vs series DMM at current limit", dut_current, current, I_TOL)
+        near("DUT at current limit", dut_current, 0.01 if orig else -0.01, I_TOL)
+        near(
+            "DUT vs series DMM at current limit",
+            dut_current,
+            -current if orig else current,
+            I_TOL,
+        )
         voltmeter.check(V_READ, -1, 0.15)  # Allows series meter burden.
         equal(
             "REV source-limiting: CC+ set and CC- clear",
@@ -531,9 +590,9 @@ def source(
         )
         p.send("CURR 0.05")
     p.send("VOLT 0")
-    polarity(p, "AUTO_NORM")
+    polarity(p, "REV" if orig else "AUTO_NORM")
     point(0, 0)
-    if model == "66332A":
+    if model == "66332A" and not orig:
         buffered(p, ammeter is not None)
     if ammeter is None:
         print("SKIP: signed load-current tests (no 100 ohm fixture selected)")
@@ -545,13 +604,16 @@ def _confirm(action: str, token: str) -> None:
         raise ValueError("Operator did not confirm; aborting the sink test")
 
 
-def sink(p: Instrument, voltmeter: Instrument, ammeter: Instrument) -> None:
+def sink(
+    p: Instrument, voltmeter: Instrument, ammeter: Instrument, *, orig: bool = False
+) -> None:
     """Verify signed sink current at both DUT polarities with manual excitation.
 
     Args:
         p: Prepared Option 760 PSU, output off and external branch isolated.
         voltmeter: DC voltmeter across the fixed DUT terminals, HI at DUT +.
         ammeter: Series DMM with its current input permanently facing DUT +.
+        orig: Use NORM/REV and compare stock readings before the reversing relay.
 
     Raises:
         ValueError: Confirmation, regulation, current direction or magnitude
@@ -565,7 +627,8 @@ def sink(p: Instrument, voltmeter: Instrument, ammeter: Instrument) -> None:
     p.check("VOLT:PROT?", 5, 0.02)
     p.send("CURR 0.05")
     p.check("CURR?", 0.05)
-    p.send("OUTP:REL:POL AUTO")
+    if not orig:
+        p.send("OUTP:REL:POL AUTO")
     for sign, forward, ret in ((1, "ammeter LO", "DUT -"), (-1, "DUT -", "ammeter LO")):
         target = sign * 2
         p.check("OUTP?", 0, 0)
@@ -578,9 +641,13 @@ def sink(p: Instrument, voltmeter: Instrument, ammeter: Instrument) -> None:
             "WIRED",
         )
         voltmeter.check(V_READ, 0, V_TOL)
-        p.send(f"VOLT {target}")
-        p.check("VOLT?", target)
-        polarity(p, "AUTO_NORM" if sign == 1 else "AUTO_REV")
+        mode = "NORM" if sign == 1 else "REV"
+        setpoint = abs(target) if orig else target
+        if orig:
+            p.send(f"OUTP:REL:POL {mode}")
+        p.send(f"VOLT {setpoint}")
+        p.check("VOLT?", setpoint)
+        polarity(p, mode if orig else f"AUTO_{mode}")
         p.send("OUTP ON")
         p.check("*OPC?", 1, 0)
         voltmeter.check(V_READ, target, V_TOL)
@@ -602,8 +669,8 @@ def sink(p: Instrument, voltmeter: Instrument, ammeter: Instrument) -> None:
                     f"7..21 mA magnitude on the series DMM; got {current:g} A"
                 )
             voltmeter.check(V_READ, target, V_TOL)
-            p.check("MEAS:VOLT?", target, V_TOL)
-            p.check("MEAS:CURR?", current, I_TOL)
+            p.check("MEAS:VOLT?", setpoint, V_TOL)
+            p.check("MEAS:CURR?", sign * current if orig else current, I_TOL)
         finally:
             print(
                 "RELEASE the external branch switch NOW and turn AUX OFF.", flush=True
@@ -631,7 +698,16 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=MODELS)
     parser.add_argument("phase", choices=("logic", "source", "sink"))
-    parser.add_argument("--psu", required=True, help="PSU VISA resource")
+    parser.add_argument(
+        "--orig",
+        action="store_true",
+        help="test the original 66332A A.01.03 or 6634B A.01.04 ROM (default: extended)",
+    )
+    parser.add_argument(
+        "--psu",
+        required=True,
+        help="PSU VISA resource. This is the device to be tested.",
+    )
     parser.add_argument(
         "--relay",
         required=True,
@@ -673,7 +749,7 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
             )
     elif args.voltmeter or args.ammeter or args.load_100_ohm:
         parser.error("logic runs with the fixture disconnected")
-    if args.overwrite_slot is not None and args.relay != "present":
+    if args.overwrite_slot is not None and args.relay != "present" and not args.orig:
         parser.error("signed preset tests require Option 760")
     return args
 
@@ -730,12 +806,13 @@ def main() -> None:
             p,
             args.model,
             relay,
+            orig=args.orig,
             off_meter=meters["voltmeter"] if args.phase == "sink" else None,
         ):
             if args.phase == "logic":
-                logic(p, args.model, relay, args.overwrite_slot)
+                logic(p, args.model, relay, args.overwrite_slot, orig=args.orig)
             elif args.phase == "sink":
-                sink(p, meters["voltmeter"], meters["ammeter"])
+                sink(p, meters["voltmeter"], meters["ammeter"], orig=args.orig)
             else:
                 source(
                     p,
@@ -743,8 +820,12 @@ def main() -> None:
                     relay,
                     meters["voltmeter"],
                     meters.get("ammeter"),
+                    orig=args.orig,
                 )
-    print(f"PASS: {args.model} {args.phase}, relay {args.relay} (executed checks only)")
+    firmware = "original" if args.orig else "extended"
+    print(
+        f"PASS: {args.model} {firmware} firmware, {args.phase}, relay {args.relay} (executed checks only)"
+    )
 
 
 if __name__ == "__main__":
