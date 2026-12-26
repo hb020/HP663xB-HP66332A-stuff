@@ -254,7 +254,6 @@ def polarity(p: Instrument, value: str) -> None:
 def prepared(
     p: Instrument,
     model: str,
-    relay: bool,
     *,
     orig: bool = False,
     off_meter: Instrument | None = None,
@@ -264,7 +263,6 @@ def prepared(
     Args:
         p: PSU under test.
         model: Expected model from the CLI.
-        relay: Whether Option 760 is physically fitted.
         orig: Require the model's original ROM rather than its extended ROM.
         off_meter: In the sink phase, check for external voltage before either
             reset. Do not change relay settings on a still-driven terminal.
@@ -286,13 +284,10 @@ def prepared(
     if off_meter is not None:
         off_meter.check(V_READ, 0, V_TOL)
     original = None
-    if relay:
-        original = p.text("OUTP:REL:POL?")
-        modes = ("NORM", "REV") if orig else ("NORM", "REV", "AUTO_NORM", "AUTO_REV")
-        if original not in modes:
-            raise ValueError(f"Unknown relay mode {original!r}")
-    else:
-        p.rejected_query("OUTP:REL:POL?", -241)
+    original = p.text("OUTP:REL:POL?")
+    modes = ("NORM", "REV") if orig else ("NORM", "REV", "AUTO_NORM", "AUTO_REV")
+    if original not in modes:
+        raise ValueError(f"Unknown relay mode {original!r}")
 
     try:
         p.send("*RST")
@@ -340,14 +335,13 @@ def unsigned(p: Instrument, vmax: float) -> None:
 
 
 def logic(
-    p: Instrument, model: str, relay: bool, slot: int | None, *, orig: bool = False
+    p: Instrument, model: str, slot: int | None, *, orig: bool = False
 ) -> None:
     """Exercise programming, triggers and optional preset recall with output off.
 
     Args:
         p: Prepared PSU with no load connected.
         model: Model profile defining the programming endpoints.
-        relay: Whether Option 760 is fitted.
         slot: Operator-authorised preset (1 to 3) to overwrite, or None to skip.
         orig: Check stock magnitude programming and manual relay behaviour.
 
@@ -356,16 +350,14 @@ def logic(
         KeyError: The model has no test profile.
     """
     _, _, vmax = MODELS[model]
-    if relay:
-        p.send("OUTP:REL:POL NORM")
-        polarity(p, "NORM")
-        p.send("OUTP:REL:POL REV")
-    else:
-        # AUTO is not even a valid polarity argument to the stock parser.
-        p.send("OUTP:REL:POL NORM" if orig else "OUTP:REL:POL AUTO", -241)
+    p.send("OUTP:REL:POL NORM")
+    polarity(p, "NORM")
+    p.send("OUTP:REL:POL REV")
+    if not orig:
+        # AUTO is not a valid polarity argument to the stock parser.
+        p.send("OUTP:REL:POL AUTO", -241)
     unsigned(p, vmax)
-    if relay:
-        polarity(p, "REV")
+    polarity(p, "REV")
     if orig:
         # unsigned() left 1 V immediate and 2 V staged. A stock trigger
         # changes the magnitude, not the independently selected relay polarity.
@@ -375,16 +367,14 @@ def logic(
         p.send("*TRG")
         p.check("*OPC?", 1, 0)
         p.check("VOLT?", 1)
-        if relay:
-            polarity(p, "REV")
+        polarity(p, "REV")
         if slot is not None:
             p.send("VOLT:TRIG 1")
             p.check("OUTP?", 0, 0)
             p.send(f"*SAV {slot}")
             p.send("VOLT 0")
             p.send("VOLT:TRIG 0")
-            if relay:
-                p.send("OUTP:REL:POL NORM")
+            p.send("OUTP:REL:POL NORM")
             p.send(f"*RCL {slot}")
             p.check("OUTP?", 0, 0)
             p.check("VOLT?", 2)
@@ -394,10 +384,7 @@ def logic(
                 int(p.text("STAT:OPER:COND?")) & 32,
                 0,
             )
-            if relay:
-                polarity(p, "REV")
-        return
-    if not relay:
+            polarity(p, "REV")
         return
     p.send("OUTP:REL:POL AUTO")
     polarity(p, "AUTO_REV")
@@ -539,7 +526,6 @@ def buffered(p: Instrument, loaded: bool) -> None:
 def source(
     p: Instrument,
     model: str,
-    relay: bool,
     voltmeter: Instrument,
     ammeter: Instrument | None,
     *,
@@ -550,7 +536,6 @@ def source(
     Args:
         p: Prepared PSU, initially off.
         model: Model under test; only the 66332A runs buffered measurements.
-        relay: Whether Option 760 is fitted.
         voltmeter: DMM across the switched output terminals.
         ammeter: DMM in series with the 100 ohm resistor, or None for the
             unloaded voltage check.
@@ -561,7 +546,12 @@ def source(
     """
 
     def point(terminal: float, displayed: float) -> None:
-        """Check terminal and displayed volts separately: manual REV signs differ."""
+        """Check terminal and displayed volts separately: manual REV signs differ.
+
+        Args:
+            terminal: The expected voltage at the terminals (external measurement).
+            displayed: The expected voltage displayed by the PSU.
+        """
         time.sleep(1)
         v = float(voltmeter.text(V_READ))
         near("DMM terminal voltage", v, terminal, V_TOL)
@@ -573,10 +563,60 @@ def source(
         if ammeter is not None:
             current = float(ammeter.text(I_READ))
             near("series DMM vs V/100 ohm", current, v / 100, I_TOL)
-            expected = -current if terminal != displayed else current
+            expected = -current if terminal != displayed else current  # This works because the given numbers are ints
             p.check("MEAS:CURR?", expected, I_TOL)
             if orig and model == "66332A":
                 p.check("FETC:CURR?", expected, I_TOL)
+
+    def test_signed(positive: bool, auto: bool) -> None:
+        """Test a signed voltage/current point with optional auto polarity.
+
+        Args:
+            positive: True for positive voltage/current, False for negative.
+            auto: True to use auto polarity, False for manual polarity.
+        """
+        target_V = 2
+        target_I = 0.01
+        ext_sign = 1
+        dut_sign = 1
+        if not positive:
+            ext_sign = -1
+        if auto and not positive:
+            dut_sign = -1
+        if auto:
+            p.send("OUTP:REL:POL AUTO")
+        else:
+            if positive:
+                p.send("OUTP:REL:POL NORM")
+            else:
+                p.send("OUTP:REL:POL REV")
+        p.send("OUTP ON")
+        p.check("OUTP?", 1, 0)
+        p.send(f"VOLT {dut_sign * target_V}")
+        point(ext_sign * target_V, dut_sign * target_V)
+        if ammeter is not None:
+            ext_I = ext_sign * target_I
+            curr_limit = dut_sign * target_I
+            p.send(f"CURR {curr_limit}")  # 100 ohm resistor would draw 20 mA in CV.
+            p.check("CURR?", curr_limit)
+            # waiting for CC to kick in
+            if not wait_for_cc(p, True):
+                raise RuntimeError("PSU did not enter CC+ mode in time")
+            ext_current = float(ammeter.text(I_READ))
+            near("series DMM at current limit", ext_current, ext_I, I_TOL)
+            dut_current = float(p.text("MEAS:CURR?"))
+            near("DUT at current limit", dut_current, curr_limit, I_TOL)
+            # abs is OK here, I checked the signs just above
+            near(
+                "DUT vs series DMM at current limit",
+                abs(dut_current),
+                abs(ext_current),
+                I_TOL,
+            )
+            voltmeter.check(V_READ, ext_sign * (target_V - (target_I * 100)), 0.15)  # Allows series meter burden.
+            p.send(f"CURR {dut_sign * 0.05}")
+
+            pass
 
     p.send("VOLT 0")
     p.send("VOLT:PROT 3")
@@ -589,46 +629,12 @@ def source(
     voltmeter.check(V_READ, 0, V_TOL)
     if ammeter is not None:
         ammeter.check(I_READ, 0, I_TOL)
-    if relay:
-        p.send("OUTP:REL:POL NORM")
-    p.send("OUTP ON")
-    p.check("OUTP?", 1, 0)
-    p.send("VOLT 2")
-    point(2, 2)
-    if not relay:
-        return
-    p.send("OUTP:REL:POL REV")
-    point(-2, 2)
+    test_signed(True, False)
+    test_signed(False, False)
     if not orig:
-        p.send("OUTP:REL:POL AUTO")
-        p.send("VOLT 2")
-        p.send("VOLT:TRIG -2")
-        p.check("VOLT:TRIG?", -2)
-        polarity(p, "AUTO_NORM")
-        point(2, 2)
-        p.send("INIT")
-        p.send("*TRG")
-        p.check("*OPC?", 1, 0)
-        polarity(p, "AUTO_REV")
-        point(-2, -2)
-    if ammeter is not None:
-        p.send("CURR 0.01")  # 100 ohm resistor would draw 20 mA in CV.
-        p.check("CURR?", 0.01)
-        # waiting for CC to kick in
-        if not wait_for_cc(p, True):
-            raise RuntimeError("PSU did not enter CC+ mode in time")
-        current = float(ammeter.text(I_READ))
-        near("series DMM at current limit", current, -0.01, I_TOL)
-        dut_current = float(p.text("MEAS:CURR?"))
-        near("DUT at current limit", dut_current, 0.01 if orig else -0.01, I_TOL)
-        near(
-            "DUT vs series DMM at current limit",
-            dut_current,
-            -current if orig else current,
-            I_TOL,
-        )
-        voltmeter.check(V_READ, -1, 0.15)  # Allows series meter burden.
-        p.send("CURR 0.05")
+        test_signed(True, True)
+        test_signed(False, True)
+
     p.send("VOLT 0")
     polarity(p, "REV" if orig else "AUTO_NORM")
     point(0, 0)
@@ -746,12 +752,6 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         required=True,
         help="PSU VISA resource. This is the device to be tested.",
     )
-    parser.add_argument(
-        "--relay",
-        required=True,
-        choices=("present", "absent"),
-        help="expected physical Option 760 configuration (not *OPT?)",
-    )
     parser.add_argument("--backend", default="", help="VISA backend, e.g. @py")
     parser.add_argument(
         "--overwrite-slot",
@@ -779,16 +779,16 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         if bool(args.ammeter) != args.load_100_ohm:
             parser.error("source requires --load-100-ohm and --ammeter together")
     elif args.phase == "sink":
-        if args.relay != "present" or not args.voltmeter or not args.ammeter:
-            parser.error("sink requires Option 760, --voltmeter and --ammeter")
+        if not args.voltmeter or not args.ammeter:
+            parser.error("sink requires --voltmeter and --ammeter")
         if args.load_100_ohm or args.overwrite_slot is not None:
             parser.error(
                 "sink uses a series resistor, no parallel load or preset writes"
             )
     elif args.voltmeter or args.ammeter or args.load_100_ohm:
         parser.error("logic runs with the fixture disconnected")
-    if args.overwrite_slot is not None and args.relay != "present" and not args.orig:
-        parser.error("signed preset tests require Option 760")
+    if args.overwrite_slot is not None and not args.orig:
+        parser.error("signed preset tests require the new firmware")
     return args
 
 
@@ -801,7 +801,6 @@ def main() -> None:
         pyvisa.errors.VisaIOError: Communication with an instrument failed.
     """
     args = arguments()
-    relay = args.relay == "present"
     if args.phase == "sink":
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise ValueError("sink requires an attended terminal with visible prompts")
@@ -842,26 +841,24 @@ def main() -> None:
         with prepared(
             p,
             args.model,
-            relay,
             orig=args.orig,
             off_meter=meters["voltmeter"] if args.phase == "sink" else None,
         ):
             if args.phase == "logic":
-                logic(p, args.model, relay, args.overwrite_slot, orig=args.orig)
+                logic(p, args.model, args.overwrite_slot, orig=args.orig)
             elif args.phase == "sink":
                 sink(p, meters["voltmeter"], meters["ammeter"], orig=args.orig)
             else:
                 source(
                     p,
                     args.model,
-                    relay,
                     meters["voltmeter"],
                     meters.get("ammeter"),
                     orig=args.orig,
                 )
     firmware = "original" if args.orig else "extended"
     print(
-        f"PASS: {args.model} {firmware} firmware, {args.phase}, relay {args.relay} (executed checks only)"
+        f"PASS: {args.model} {firmware} firmware, {args.phase} (executed checks only)"
     )
 
 
