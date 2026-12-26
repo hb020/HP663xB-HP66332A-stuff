@@ -236,11 +236,11 @@ def wait_for_cc(p: Instrument, cc_plus: bool = False) -> bool:
         mode = int(mode)
         if cc_plus:
             if (mode & 1024) and (mode & 256 == 0) and (mode & 2048 == 0):
-                print(f"{p.role} entered CC+ mode")
+                print(f"{p.role} entered CC+ (source) mode")
                 return True
         else:
             if (mode & 2048) and (mode & 256 == 0) and (mode & 1024 == 0):
-                print(f"{p.role} entered CC- mode")
+                print(f"{p.role} entered CC- (sink) mode")
                 return True
         time.sleep(0.5)
     print(f"{p.role} did not enter constant current mode")
@@ -311,7 +311,12 @@ def prepared(
             flush=True,
         )
         p.io.write("OUTP OFF")
-        equal("cleanup OUTP?", int(p.query("OUTP?")), 0)
+        if sink_psu is not None:
+            sink_psu.io.write("OUTP OFF")
+            sink_psu.check("OUTP?", 0, 0)
+        equal("cleanup PSU OUTP?", int(p.query("OUTP?")), 0)
+        if sink_psu is not None:
+            equal("cleanup SINK PSU OUTP?", int(sink_psu.query("OUTP?")), 0)
         if off_meter is not None:
             time.sleep(1)
             off_meter.check(V_READ, 0, V_TOL)        
@@ -323,9 +328,7 @@ def prepared(
             mode = "AUTO" if original.startswith("AUTO_") else original
             p.send(f"OUTP:REL:POL {mode}")
             polarity(p, "AUTO_NORM" if mode == "AUTO" else mode)
-        if sink_psu is not None:
-            sink_psu.send("OUTP OFF")
-            sink_psu.check("OUTP?", 0, 0)
+
 
 
 def unsigned(p: Instrument, vmax: float) -> None:
@@ -482,12 +485,11 @@ def sweep_step(p: Instrument, channel: str, start: float, finish: float) -> None
     p.check("*OPC?", 1, 0)
 
 
-def buffered(p: Instrument, loaded: bool) -> None:
+def buffered(p: Instrument) -> None:
     """Verify acquisition polarity, mixed-sweep rejection and recovery.
 
     Args:
         p: Energised 66332A in AUTO mode; the 6634B does not support these fetches.
-        loaded: Whether the 100 ohm resistor is fitted for current measurements.
 
     Raises:
         ValueError: Acquired data, statistics or rejection codes fail a check.
@@ -507,7 +509,7 @@ def buffered(p: Instrument, loaded: bool) -> None:
     p.rejected_query("FETC:VOLT?", 603)
     p.check("MEAS:VOLT?", 2, V_TOL)
 
-    for channel in ("VOLT", "CURR") if loaded else ("VOLT",):
+    for channel in ("VOLT", "CURR"):
         # Two negative plateaus in ONE buffer. Manual REV exposes the stock
         # statistics of those very samples, not of a second noisy acquisition.
         sweep_step(p, channel, -1, -2)
@@ -536,16 +538,23 @@ def buffered(p: Instrument, loaded: bool) -> None:
         p.check(f"MEAS:{channel}?", -2 * scale, V_TOL if channel == "VOLT" else I_TOL)
 
 
-def source(
+def four_quadrant_test(
     p: Instrument,
     model: str,
     voltmeter: Instrument,
     ammeter: Instrument,
     sink_psu: Instrument | None,
-    *,
     orig: bool = False,
+    sinking: bool = False
 ) -> None:
     """Check low-voltage terminal behaviour against independent measurements.
+
+    In source tests, it tests in 2 quadrants, at +2V and -2V, with a 100 ohm load.
+    In sink tests, it tests in 2 quadrants, sinking current from an external 4V PSU to local 2V via a 100 ohm load.
+
+    In both cases, it measures:
+    - voltage at the terminals and the displayed voltage on the PSU, comparing them against expected values.
+    - current through the resistor, comparing it against the expected value derived from the terminal voltage.
 
     Args:
         p: Prepared PSU, initially off.
@@ -553,14 +562,14 @@ def source(
         voltmeter: DMM across the switched output terminals.
         ammeter: DMM in series with the 100 ohm resistor.
         sink_psu: Optional PSU acting as a sink for the output current.
-        orig: Use stock manual reversal and regulator-side readback signs.
+        orig: Only use stock manual reversal and regulator-side readback signs.
 
     Raises:
         ValueError: A setpoint, limit, status or reading fails a check.
     """
 
-    def point(terminal: float, displayed: float) -> None:
-        """Check terminal and displayed volts separately: manual REV signs differ.
+    def point(terminal: float, displayed: float, sinking: bool) -> None:
+        """Check terminal and displayed volts separately: manual REV signs differ, considering sinking.
 
         Args:
             terminal: The expected voltage at the terminals (external measurement).
@@ -576,27 +585,42 @@ def source(
         p.check("CURR?", 0.05)
         # Check that the current limit behavior is consistent with the expected terminal voltage.
         current = float(ammeter.text(I_READ))
-        near("series DMM vs V/100 ohm", current, v / 100, I_TOL)
+        target_I = v / 100
+        if sinking:
+            target_I = -target_I
+        near("series DMM vs V/100 ohm", current, target_I, I_TOL)
         expected = -current if terminal != displayed else current  # This works because the given numbers are ints
         p.check("MEAS:CURR?", expected, I_TOL)
         if orig and model == "66332A":
             p.check("FETC:CURR?", expected, I_TOL)
 
-    def test_signed(positive: bool, auto: bool) -> None:
+    def test_signed(positive: bool, auto: bool, sinking: bool) -> None:
         """Test a signed voltage/current point with optional auto polarity.
 
         Args:
             positive: True for positive voltage/current, False for negative.
             auto: True to use auto polarity, False for manual polarity.
         """
+
+        aux_V = 4 if sinking else 0
         target_V = 2
         target_I = 0.01
-        ext_sign = 1
-        dut_sign = 1
-        if not positive:
-            ext_sign = -1
+        ext_V_sign = 1
+        ext_I_sign = 1
+        dut_V_sign = 1
+        dut_I_sign = 1
+        if positive:
+            ext_V_sign = 1
+            ext_I_sign = 1
+        else:
+            ext_V_sign = -1
+            ext_I_sign = -1
         if auto and not positive:
-            dut_sign = -1
+            dut_V_sign = -1
+            dut_I_sign = -1
+        if sinking:
+            dut_I_sign = -dut_I_sign
+            ext_I_sign = -ext_I_sign
         if auto:
             p.send("OUTP:REL:POL AUTO")
         else:
@@ -606,21 +630,35 @@ def source(
                 p.send("OUTP:REL:POL REV")
         p.send("OUTP ON")
         p.check("OUTP?", 1, 0)
-        p.send(f"VOLT {dut_sign * target_V}")
-        point(ext_sign * target_V, dut_sign * target_V)
+        p.send(f"VOLT {dut_V_sign * target_V}")
+        if sinking:
+            if not sink_psu:
+                raise RuntimeError("Sink PSU is required for sinking mode")
+            sink_psu.send("VOLT 0")
+            sink_psu.send("OUTP OFF")
+            if positive:
+                sink_psu.send("OUTP:REL:POL NORM")
+            else:
+                sink_psu.send("OUTP:REL:POL REV")
+            sink_psu.send(f"VOLT {aux_V}")
+            sink_psu.send("OUTP ON")
+            sink_psu.check("OUTP?", 1, 0)
+        # not sinking: I set it to 0 earlier on, so no need to configure the auxiliary PSU.
+
+        point(ext_V_sign * target_V, dut_V_sign * target_V, sinking)
 
         # check current limit behavior
-        ext_I = ext_sign * target_I
+        ext_I = ext_I_sign * target_I
         # Current for DUT current limit setting does not get changed in sign. The limiter is limiting the magnitude only.
         p.send(f"CURR {target_I}")  # 100 ohm resistor would draw 20 mA in CV.
         p.check("CURR?", target_I)
         # waiting for CC to kick in
-        if not wait_for_cc(p, True):
+        if not wait_for_cc(p, not sinking):
             raise RuntimeError("PSU did not enter CC+ mode in time")
         ext_current = float(ammeter.text(I_READ))
         near("series DMM at current limit", ext_current, ext_I, I_TOL)
         dut_current = float(p.text("MEAS:CURR?"))
-        near("DUT at current limit", dut_current, dut_sign * target_I, I_TOL)  # current reading is signed in auto mode
+        near("DUT at current limit", dut_current, dut_I_sign * target_I, I_TOL)  # current reading is signed in all cases
         # abs is OK here, I checked the signs just above
         near(
             "DUT vs series DMM at current limit",
@@ -628,17 +666,25 @@ def source(
             abs(ext_current),
             I_TOL,
         )
-        voltmeter.check(V_READ, ext_sign * (target_V - (target_I * 100)), 0.15)  # Allows series meter burden.
+        if sinking:
+            wanted_V = ext_V_sign * (target_V + (target_I * 100))
+        else:
+            wanted_V = ext_V_sign * (target_V - (target_I * 100))
+        voltmeter.check(V_READ, wanted_V, 0.18)  # Allows series meter burden and imprecision of CC-.
         p.send("CURR 0.05")  # no sign on current limit, only magnitude matters
 
 
-    # The source test.
     # init the instruments
+    # sets up PSUs and checks everything is at 0V
+    if sinking:
+        prot_voltage = 5
+    else:
+        prot_voltage = 3
     p.send("VOLT 0")
-    p.send("VOLT:PROT 3")
+    p.send(f"VOLT:PROT {prot_voltage}")
     p.send("CURR 0.05")
     p.send("CURR:TRIG 0.05")
-    p.check("VOLT:PROT?", 3, 0.02)
+    p.check("VOLT:PROT?", prot_voltage, 0.02)
     p.check("CURR?", 0.05)
     p.check("CURR:TRIG?", 0.05)
     p.check("VOLT?", 0)
@@ -653,44 +699,53 @@ def source(
         sink_psu.check("OUTP?", 1, 0)
     voltmeter.check(V_READ, 0, V_TOL)
     ammeter.check(I_READ, 0, I_TOL)
-    test_signed(True, False)
-    test_signed(False, False)
+
+    # now the tests
+    test_signed(True, False, sinking)
+    test_signed(False, False, sinking)
     if not orig:
-        test_signed(True, True)
-        test_signed(False, True)
+        test_signed(True, True, sinking)
+        test_signed(False, True, sinking)
 
     p.send("VOLT 0")
+    if sink_psu is not None:
+        sink_psu.send("VOLT 0")
     polarity(p, "REV" if orig else "AUTO_NORM")
-    point(0, 0)
+    point(0, 0, sinking)
     if model == "66332A" and not orig:
-        buffered(p, True)
-
-
-def _confirm(action: str) -> None:
-    """Require a deliberate operator acknowledgement, never a default Enter."""
-    if input(f"{action}\nType Enter to continue: ").strip() != "":
-        raise ValueError("Operator did not confirm; aborting the sink test")
+        buffered(p)
 
 
 def sink(
-    p: Instrument, voltmeter: Instrument, ammeter: Instrument, *, orig: bool = False
+    p: Instrument, 
+    voltmeter: Instrument, 
+    ammeter: Instrument, 
+    sink_psu: Instrument | None,
+    *, 
+    orig: bool = False
 ) -> None:
-    """Verify signed sink current at both DUT polarities with manual excitation.
+    """Verify signed sink current at both DUT polarities with automatic excitation.
+
+    It measures in 2 quadrants, sinking current from an external 4V PSU to 2V via a 100 ohm load:
+    - voltage at the terminals and the displayed voltage on the PSU, comparing them against expected values.
+    - current through the resistor, comparing it against the expected value derived from the terminal voltage.
 
     Args:
-        p: Prepared Option 760 PSU, output off and external branch isolated.
+        p: Prepared Option 760 PSU
         voltmeter: DC voltmeter across the fixed DUT terminals, HI at DUT +.
-        ammeter: Series DMM with its current input permanently facing DUT +.
-        orig: Use NORM/REV and compare stock readings before the reversing relay.
+        ammeter: a DMM with its current input in series with a 100 ohm resistor loading DUT+ to an external PSU
+        sink_psu: External PSU for providing the auxiliary voltage.
+        orig: Only use NORM/REV and compare stock readings before the reversing relay.
 
     Raises:
         ValueError: Confirmation, regulation, current direction or magnitude
             check failed. VISA errors and operator interruptions propagate.
         EOFError: The operator prompt lost its input stream.
     """
+
+
     # The 4 V source is below OVP even if the DUT stops regulating. Its own
-    # current limit and the series resistor bound fault current; neither
-    # prevents backfeed. That is the external series diode's job.
+    # current limit and the series resistor bound fault current; 
     p.send("VOLT:PROT 5")
     p.check("VOLT:PROT?", 5, 0.02)
     p.send("CURR 0.05")
@@ -817,15 +872,7 @@ def main() -> None:
         pyvisa.errors.VisaIOError: Communication with an instrument failed.
     """
     args = arguments()
-    if args.phase == "sink":
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise ValueError("sink requires an attended terminal with visible prompts")
-        _confirm(
-            "Read the sink fixture instructions in tests/README.md. Remove the "
-            "parallel load. Both outputs OFF and discharged; AUX physically "
-            "isolated. Confirm floating AUX, verified series blocking diode, "
-            "100 ohm series resistor and normally-open two-pole switch."
-        )
+
     with ExitStack() as stack:
         rm = stack.enter_context(closing(pyvisa.ResourceManager(args.backend)))
 
@@ -873,16 +920,15 @@ def main() -> None:
         ):
             if args.phase == "logic":
                 logic(p, args.model, args.overwrite_slot, orig=args.orig)
-            elif args.phase == "sink":
-                sink(p, meters["voltmeter"], meters["ammeter"], orig=args.orig)
             else:
-                source(
+                four_quadrant_test(
                     p,
                     args.model,
                     meters["voltmeter"],
                     meters["ammeter"],
                     sink_psu,
-                    orig=args.orig,
+                    args.orig,
+                    args.phase == "sink"
                 )
     firmware = "original" if args.orig else "extended"
     print(
