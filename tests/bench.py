@@ -64,6 +64,11 @@ def near(label: str, actual: float, expected: float, tolerance: float) -> None:
         )
 
 
+def check_int(s: str) -> bool:
+    if s[0] in ('-', '+'):
+        return s[1:].isdigit()
+    return s.isdigit()
+
 class Instrument:
     """Log SCPI traffic and check replies on an already-open VISA resource.
 
@@ -91,6 +96,10 @@ class Instrument:
             The full, stripped response; only the log preview is shortened.
         """
         answer = self.io.query(command).strip()
+        # if tghe answer is a nice integer, print it as such
+        if check_int(answer):
+            print(f"{self.role} {command} -> {int(answer)}")
+            return answer
         # if the answer is a nice float, make it print in non-scientific format
         try:
             f = float(answer)
@@ -257,6 +266,7 @@ def prepared(
     *,
     orig: bool = False,
     off_meter: Instrument | None = None,
+    sink_psu: Instrument | None = None,
 ) -> Generator[None, None, None]:
     """Check the fixture before any change and shut it down after the phase.
 
@@ -304,7 +314,7 @@ def prepared(
         equal("cleanup OUTP?", int(p.query("OUTP?")), 0)
         if off_meter is not None:
             time.sleep(1)
-            off_meter.check(V_READ, 0, V_TOL)
+            off_meter.check(V_READ, 0, V_TOL)        
         p.send("*RST")
         p.check("*OPC?", 1, 0)
         p.check("OUTP?", 0, 0)
@@ -313,6 +323,9 @@ def prepared(
             mode = "AUTO" if original.startswith("AUTO_") else original
             p.send(f"OUTP:REL:POL {mode}")
             polarity(p, "AUTO_NORM" if mode == "AUTO" else mode)
+        if sink_psu is not None:
+            sink_psu.send("OUTP OFF")
+            sink_psu.check("OUTP?", 0, 0)
 
 
 def unsigned(p: Instrument, vmax: float) -> None:
@@ -527,7 +540,8 @@ def source(
     p: Instrument,
     model: str,
     voltmeter: Instrument,
-    ammeter: Instrument | None,
+    ammeter: Instrument,
+    sink_psu: Instrument | None,
     *,
     orig: bool = False,
 ) -> None:
@@ -537,8 +551,8 @@ def source(
         p: Prepared PSU, initially off.
         model: Model under test; only the 66332A runs buffered measurements.
         voltmeter: DMM across the switched output terminals.
-        ammeter: DMM in series with the 100 ohm resistor, or None for the
-            unloaded voltage check.
+        ammeter: DMM in series with the 100 ohm resistor.
+        sink_psu: Optional PSU acting as a sink for the output current.
         orig: Use stock manual reversal and regulator-side readback signs.
 
     Raises:
@@ -560,13 +574,13 @@ def source(
         if orig and model == "66332A":
             p.check("FETC:VOLT?", displayed, V_TOL)
         p.check("CURR?", 0.05)
-        if ammeter is not None:
-            current = float(ammeter.text(I_READ))
-            near("series DMM vs V/100 ohm", current, v / 100, I_TOL)
-            expected = -current if terminal != displayed else current  # This works because the given numbers are ints
-            p.check("MEAS:CURR?", expected, I_TOL)
-            if orig and model == "66332A":
-                p.check("FETC:CURR?", expected, I_TOL)
+        # Check that the current limit behavior is consistent with the expected terminal voltage.
+        current = float(ammeter.text(I_READ))
+        near("series DMM vs V/100 ohm", current, v / 100, I_TOL)
+        expected = -current if terminal != displayed else current  # This works because the given numbers are ints
+        p.check("MEAS:CURR?", expected, I_TOL)
+        if orig and model == "66332A":
+            p.check("FETC:CURR?", expected, I_TOL)
 
     def test_signed(positive: bool, auto: bool) -> None:
         """Test a signed voltage/current point with optional auto polarity.
@@ -594,29 +608,32 @@ def source(
         p.check("OUTP?", 1, 0)
         p.send(f"VOLT {dut_sign * target_V}")
         point(ext_sign * target_V, dut_sign * target_V)
-        if ammeter is not None:
-            ext_I = ext_sign * target_I
-            # Current for DUT current limit setting does not get changed in sign. The limiter is limiting the magnitude only.
-            p.send(f"CURR {target_I}")  # 100 ohm resistor would draw 20 mA in CV.
-            p.check("CURR?", target_I)
-            # waiting for CC to kick in
-            if not wait_for_cc(p, True):
-                raise RuntimeError("PSU did not enter CC+ mode in time")
-            ext_current = float(ammeter.text(I_READ))
-            near("series DMM at current limit", ext_current, ext_I, I_TOL)
-            dut_current = float(p.text("MEAS:CURR?"))
-            near("DUT at current limit", dut_current, dut_sign * target_I, I_TOL)  # current reading is signed in auto mode
-            # abs is OK here, I checked the signs just above
-            near(
-                "DUT vs series DMM at current limit",
-                abs(dut_current),
-                abs(ext_current),
-                I_TOL,
-            )
-            voltmeter.check(V_READ, ext_sign * (target_V - (target_I * 100)), 0.15)  # Allows series meter burden.
-            p.send("CURR 0.05")  # no sign on current limit, only magnitude matters
+
+        # check current limit behavior
+        ext_I = ext_sign * target_I
+        # Current for DUT current limit setting does not get changed in sign. The limiter is limiting the magnitude only.
+        p.send(f"CURR {target_I}")  # 100 ohm resistor would draw 20 mA in CV.
+        p.check("CURR?", target_I)
+        # waiting for CC to kick in
+        if not wait_for_cc(p, True):
+            raise RuntimeError("PSU did not enter CC+ mode in time")
+        ext_current = float(ammeter.text(I_READ))
+        near("series DMM at current limit", ext_current, ext_I, I_TOL)
+        dut_current = float(p.text("MEAS:CURR?"))
+        near("DUT at current limit", dut_current, dut_sign * target_I, I_TOL)  # current reading is signed in auto mode
+        # abs is OK here, I checked the signs just above
+        near(
+            "DUT vs series DMM at current limit",
+            abs(dut_current),
+            abs(ext_current),
+            I_TOL,
+        )
+        voltmeter.check(V_READ, ext_sign * (target_V - (target_I * 100)), 0.15)  # Allows series meter burden.
+        p.send("CURR 0.05")  # no sign on current limit, only magnitude matters
 
 
+    # The source test.
+    # init the instruments
     p.send("VOLT 0")
     p.send("VOLT:PROT 3")
     p.send("CURR 0.05")
@@ -625,9 +642,17 @@ def source(
     p.check("CURR?", 0.05)
     p.check("CURR:TRIG?", 0.05)
     p.check("VOLT?", 0)
+    if sink_psu is not None:
+        sink_psu.send("VOLT 0")
+        sink_psu.send("VOLT:PROT 5")
+        sink_psu.check("VOLT:PROT?", 5, 0.02)
+        sink_psu.send("CURR 0.05")
+        sink_psu.check("CURR?", 0.05)
+        sink_psu.send("OUTP:REL:POL NORM")
+        sink_psu.send("OUTP ON")
+        sink_psu.check("OUTP?", 1, 0)
     voltmeter.check(V_READ, 0, V_TOL)
-    if ammeter is not None:
-        ammeter.check(I_READ, 0, I_TOL)
+    ammeter.check(I_READ, 0, I_TOL)
     test_signed(True, False)
     test_signed(False, False)
     if not orig:
@@ -638,9 +663,7 @@ def source(
     polarity(p, "REV" if orig else "AUTO_NORM")
     point(0, 0)
     if model == "66332A" and not orig:
-        buffered(p, ammeter is not None)
-    if ammeter is None:
-        print("SKIP: signed load-current tests (no 100 ohm fixture selected)")
+        buffered(p, True)
 
 
 def _confirm(action: str) -> None:
@@ -763,31 +786,25 @@ def arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="DMM VISA resource, e.g., 34401A or 34465A across output; required for source and sink",
     )
     parser.add_argument(
-        "--load-100-ohm",
-        action="store_true",
-        help="source only: 100 ohm parallel load fitted",
+        "--ammeter",
+        help="DMM VISA resource, e.g., 34401A or 34465A in series with 100 ohm load or external sink supply+100 ohm load; required for source and sink",
     )
     parser.add_argument(
-        "--ammeter",
-        help="DMM VISA resource, e.g., 34401A or 34465A in series with load or external supply; required for source and sink",
+        "--sink_psu",
+        help="VISA resource for the sink PSU; required for sink. Will be set to 0V for source phase if specified.",
     )
+
     args = parser.parse_args(argv)
     if args.phase == "source":
-        if not args.voltmeter or args.overwrite_slot is not None:
-            parser.error("source requires --voltmeter and cannot overwrite presets")
-        if bool(args.ammeter) != args.load_100_ohm:
-            parser.error("source requires --load-100-ohm and --ammeter together")
-    elif args.phase == "sink":
         if not args.voltmeter or not args.ammeter:
-            parser.error("sink requires --voltmeter and --ammeter")
-        if args.load_100_ohm or args.overwrite_slot is not None:
-            parser.error(
-                "sink uses a series resistor, no parallel load or preset writes"
-            )
-    elif args.voltmeter or args.ammeter or args.load_100_ohm:
-        parser.error("logic runs with the fixture disconnected")
+            parser.error("source requires --voltmeter and --ammeter")
+    elif args.phase == "sink":
+        if not args.voltmeter or not args.ammeter or not args.sink_psu:
+            parser.error("sink requires --voltmeter, --ammeter and --sink_psu")
     if args.overwrite_slot is not None and not args.orig:
         parser.error("signed preset tests require the new firmware")
+    if args.overwrite_slot is not None and args.phase != "logic":
+        parser.error("overwriting presets is only allowed in the logic phase")
     return args
 
 
@@ -837,10 +854,21 @@ def main() -> None:
                 identities.add(tuple(fields))
                 meter.error()
                 meters[role] = meter
+        if args.sink_psu:
+            sink_psu = connect(args.sink_psu, "sink_psu")
+            fields = sink_psu.idn()
+            if fields[1] not in MODELS:
+                raise ValueError(
+                    f"sink_psu: expected a distinct PSU, got {fields}"
+                )
+            sink_psu.error()
+        else:
+            sink_psu = None
         with prepared(
             p,
             args.model,
             orig=args.orig,
+            sink_psu=sink_psu,
             off_meter=meters["voltmeter"] if args.phase == "sink" else None,
         ):
             if args.phase == "logic":
@@ -852,7 +880,8 @@ def main() -> None:
                     p,
                     args.model,
                     meters["voltmeter"],
-                    meters.get("ammeter"),
+                    meters["ammeter"],
+                    sink_psu,
                     orig=args.orig,
                 )
     firmware = "original" if args.orig else "extended"
