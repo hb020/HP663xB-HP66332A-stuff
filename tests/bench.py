@@ -596,16 +596,16 @@ def source(
         point(ext_sign * target_V, dut_sign * target_V)
         if ammeter is not None:
             ext_I = ext_sign * target_I
-            curr_limit = dut_sign * target_I
-            p.send(f"CURR {curr_limit}")  # 100 ohm resistor would draw 20 mA in CV.
-            p.check("CURR?", curr_limit)
+            # Current for DUT current limit setting does not get changed in sign. The limiter is limiting the magnitude only.
+            p.send(f"CURR {target_I}")  # 100 ohm resistor would draw 20 mA in CV.
+            p.check("CURR?", target_I)
             # waiting for CC to kick in
             if not wait_for_cc(p, True):
                 raise RuntimeError("PSU did not enter CC+ mode in time")
             ext_current = float(ammeter.text(I_READ))
             near("series DMM at current limit", ext_current, ext_I, I_TOL)
             dut_current = float(p.text("MEAS:CURR?"))
-            near("DUT at current limit", dut_current, curr_limit, I_TOL)
+            near("DUT at current limit", dut_current, dut_sign * target_I, I_TOL)  # current reading is signed in auto mode
             # abs is OK here, I checked the signs just above
             near(
                 "DUT vs series DMM at current limit",
@@ -614,9 +614,8 @@ def source(
                 I_TOL,
             )
             voltmeter.check(V_READ, ext_sign * (target_V - (target_I * 100)), 0.15)  # Allows series meter burden.
-            p.send(f"CURR {dut_sign * 0.05}")
+            p.send("CURR 0.05")  # no sign on current limit, only magnitude matters
 
-            pass
 
     p.send("VOLT 0")
     p.send("VOLT:PROT 3")
